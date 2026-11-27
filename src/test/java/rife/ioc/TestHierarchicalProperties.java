@@ -587,18 +587,21 @@ public class TestHierarchicalProperties {
         properties.put("value2", value2);
         properties.put("value3", null);
         properties.put("value4", "");
+        properties.put("value5", (Object) null);
 
         assertEquals("test", properties.getValueString("value1"));
         assertEquals("1.2682861E+17", properties.getValueString("value2"));
         assertNull(properties.getValueString("value3"));
         assertNull(properties.getValueString("value4"));
+        assertNull(properties.getValueString("value5"));
         assertNull(properties.getValueString("inexistent"));
 
         assertEquals("test", properties.getValueString("value1", "default1"));
         assertEquals("1.2682861E+17", properties.getValueString("value2", "default2"));
         assertEquals("default3", properties.getValueString("value3", "default3"));
         assertEquals("default4", properties.getValueString("value4", "default4"));
-        assertEquals("default5", properties.getValueString("inexistent", "default5"));
+        assertEquals("default5", properties.getValueString("value5", "default5"));
+        assertEquals("default6", properties.getValueString("inexistent", "default6"));
     }
 
     @Test

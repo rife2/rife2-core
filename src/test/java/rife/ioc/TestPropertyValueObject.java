@@ -35,6 +35,13 @@ public class TestPropertyValueObject {
     }
 
     @Test
+    void testGetValueStringNull() {
+        var object = new PropertyValueObject(null);
+        assertNull(object.getValueString());
+        assertEquals("null", object.toString());
+    }
+
+    @Test
     void testToString() {
         Integer value = 25;
 

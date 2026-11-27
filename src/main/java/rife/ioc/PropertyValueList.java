@@ -55,7 +55,10 @@ public class PropertyValueList extends ArrayList<PropertyValue> {
         if (null == result) {
             var key_text = new StringBuilder();
             for (var prop_val : this) {
-                key_text.append(prop_val.getValueString());
+                var value_string = prop_val.getValueString();
+                if (value_string != null) {
+                    key_text.append(value_string);
+                }
             }
             result = new PropertyValueObject(key_text.toString().trim());
         }

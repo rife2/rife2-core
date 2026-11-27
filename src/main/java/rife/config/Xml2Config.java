@@ -118,9 +118,13 @@ class Xml2Config extends Xml2Data {
             case "property" -> {
                 var property_name = atts.getValue("name");
 
-                if (properties_ != null && properties_.contains(property_name)) {
+                var property = properties_ == null ? null : properties_.get(property_name);
+                if (property != null) {
                     try {
-                        characterDataStack_.append(properties_.get(property_name).getValueString());
+                        var value_string = property.getValueString();
+                        if (value_string != null) {
+                            characterDataStack_.append(value_string);
+                        }
                     } catch (PropertyValueException e) {
                         throw new XmlErrorException("Error while obtain the String value of property '" + property_name + "'.", e);
                     }

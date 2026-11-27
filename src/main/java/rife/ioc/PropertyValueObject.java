@@ -28,11 +28,15 @@ public class PropertyValueObject implements PropertyValue {
     }
 
     public String getValueString() {
+        if (null == value_) {
+            return null;
+        }
+
         return String.valueOf(value_);
     }
 
     public String toString() {
-        return getValueString();
+        return String.valueOf(value_);
     }
 
     public boolean isNegligible() {

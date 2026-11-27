@@ -16,6 +16,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class TestXml2Config {
     @Test
+    void testParsePropertyWithoutValue()
+    throws ConfigErrorException {
+        var properties = new HierarchicalProperties().put("config.property.test", (Object) null);
+        var config = Config.fromXmlResource("xml/test_xml2config.xml", ResourceFinderClasspath.instance(), properties);
+
+        assertEquals("begin::end", config.getString("paramproperty"));
+    }
+
+    @Test
     void testParse()
     throws ConfigErrorException {
         var properties = new HierarchicalProperties().put("config.property.test", "property_test_value");

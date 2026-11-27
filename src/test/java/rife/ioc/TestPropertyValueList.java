@@ -26,6 +26,15 @@ public class TestPropertyValueList {
     }
 
     @Test
+    void testNullValuesInText() {
+        var list = new PropertyValueList();
+        list.add(new PropertyValueObject("one"));
+        list.add(new PropertyValueObject(null));
+        list.add(new PropertyValueObject("two"));
+        assertEquals("onetwo", list.makePropertyValue().getValueString());
+    }
+
+    @Test
     void testOneNoneNegligibleOtherNegligibles() {
         var value = new PropertyValueObject("Not Negligible");
         var list = new PropertyValueList();

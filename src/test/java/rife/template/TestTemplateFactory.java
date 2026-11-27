@@ -308,6 +308,12 @@ public class TestTemplateFactory {
     }
 
     @Test
+    void testFilteredTagsL10nHtmlKeyNotFoundInBundle() {
+        var template = TemplateFactory.HTML.get("filtered_tags_l10n_keynotfound");
+        assertEquals("This is a missing key with a bundle 'default value'.\nThis is a missing key with a bundle '{{v l10n:localization/filtered-tags-l10n:UNKNOWN_KEY/}}'.\n", template.getContent());
+    }
+
+    @Test
     void testFilteredTagsL10nHtmlResourceBundleNotFound() {
         try {
             TemplateFactory.HTML.get("filtered_tags_l10n_bundlenotfound");

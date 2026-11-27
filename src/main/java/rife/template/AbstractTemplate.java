@@ -303,7 +303,11 @@ public abstract class AbstractTemplate implements Template {
 
                         var bundle = Localization.getResourceBundle(l10n_bundle);
                         if (bundle != null) {
-                            l10n_value = bundle.getString(l10n_key);
+                            try {
+                                l10n_value = bundle.getString(l10n_key);
+                            } catch (MissingResourceException e) {
+                                // no-op, like a key that none of the template's bundles have
+                            }
                         } else {
                             throw new ResourceBundleNotFoundException(getName(), captured_groups[0], l10n_bundle);
                         }

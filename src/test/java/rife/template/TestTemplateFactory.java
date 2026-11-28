@@ -4,6 +4,8 @@
  */
 package rife.template;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import rife.config.RifeConfig;
 import rife.database.*;
@@ -25,6 +27,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import static rife.database.TestDatasources.DERBY;
 
 public class TestTemplateFactory {
+    private RifeConfig.Saved savedConfig_;
+
+    @BeforeEach
+    public void setup() {
+        savedConfig_ = RifeConfig.instance().save();
+    }
+
+    @AfterEach
+    public void tearDown() {
+        savedConfig_.close();
+    }
+
     @Test
     void testUniqueFactoryHtml() {
         assertSame(TemplateFactory.HTML, TemplateFactory.HTML);
@@ -346,22 +360,17 @@ public class TestTemplateFactory {
         bundles.add("rife.template.TestResourceBundleClass");
         RifeConfig.template().setDefaultResourceBundles(TemplateFactory.HTML, bundles);
 
-        try {
-            RifeConfig.tools().setDefaultLanguage("en");
-            template = TemplateFactory.HTML.get("filtered_tags_l10n");
-            assertEquals("This is the localized key 'The English text'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'The English text'.\n", template.getContent());
+        RifeConfig.tools().setDefaultLanguage("en");
+        template = TemplateFactory.HTML.get("filtered_tags_l10n");
+        assertEquals("This is the localized key 'The English text'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'The English text'.\n", template.getContent());
 
-            RifeConfig.tools().setDefaultLanguage("nl");
-            template = TemplateFactory.HTML.get("filtered_tags_l10n");
-            assertEquals("This is the localized key 'De Nederlandse tekst'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'De Nederlandse tekst'.\n", template.getContent());
+        RifeConfig.tools().setDefaultLanguage("nl");
+        template = TemplateFactory.HTML.get("filtered_tags_l10n");
+        assertEquals("This is the localized key 'De Nederlandse tekst'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'De Nederlandse tekst'.\n", template.getContent());
 
-            RifeConfig.tools().setDefaultLanguage("fr");
-            template = TemplateFactory.HTML.get("filtered_tags_l10n");
-            assertEquals("This is the localized key 'Le texte Francais'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'Le texte Francais'.\n", template.getContent());
-        } finally {
-            RifeConfig.template().setDefaultResourceBundles(TemplateFactory.HTML, null);
-            RifeConfig.tools().setDefaultLanguage("en");
-        }
+        RifeConfig.tools().setDefaultLanguage("fr");
+        template = TemplateFactory.HTML.get("filtered_tags_l10n");
+        assertEquals("This is the localized key 'Le texte Francais'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'Le texte Francais'.\n", template.getContent());
     }
 
     @Test
@@ -373,22 +382,17 @@ public class TestTemplateFactory {
         bundles.add("rife.template.TestResourceBundleClass");
         RifeConfig.template().setDefaultResourceBundles(TemplateFactory.TXT, bundles);
 
-        try {
-            RifeConfig.tools().setDefaultLanguage("en");
-            template = TemplateFactory.TXT.get("filtered_tags_l10n");
-            assertEquals("This is the localized key 'The English text'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'The English text'.\n", template.getContent());
+        RifeConfig.tools().setDefaultLanguage("en");
+        template = TemplateFactory.TXT.get("filtered_tags_l10n");
+        assertEquals("This is the localized key 'The English text'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'The English text'.\n", template.getContent());
 
-            RifeConfig.tools().setDefaultLanguage("nl");
-            template = TemplateFactory.TXT.get("filtered_tags_l10n");
-            assertEquals("This is the localized key 'De Nederlandse tekst'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'De Nederlandse tekst'.\n", template.getContent());
+        RifeConfig.tools().setDefaultLanguage("nl");
+        template = TemplateFactory.TXT.get("filtered_tags_l10n");
+        assertEquals("This is the localized key 'De Nederlandse tekst'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'De Nederlandse tekst'.\n", template.getContent());
 
-            RifeConfig.tools().setDefaultLanguage("fr");
-            template = TemplateFactory.TXT.get("filtered_tags_l10n");
-            assertEquals("This is the localized key 'Le texte Francais'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'Le texte Francais'.\n", template.getContent());
-        } finally {
-            RifeConfig.template().setDefaultResourceBundles(TemplateFactory.TXT, null);
-            RifeConfig.tools().setDefaultLanguage("en");
-        }
+        RifeConfig.tools().setDefaultLanguage("fr");
+        template = TemplateFactory.TXT.get("filtered_tags_l10n");
+        assertEquals("This is the localized key 'Le texte Francais'.\nThis is an unknown key '{{v l10n:UNKNOWN_KEY/}}'.\nThis is a class key 'list key class'.\nThis is a key with a bundle 'Le texte Francais'.\n", template.getContent());
     }
 
     @Test

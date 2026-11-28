@@ -27,14 +27,17 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class TestBeanUtils {
+    private RifeConfig.Saved savedConfig_;
+
     @BeforeEach
     public void setup() {
+        savedConfig_ = RifeConfig.instance().save();
         RifeConfig.tools().setDefaultTimeZone(TimeZone.getTimeZone("EST"));
     }
 
     @AfterEach
     public void tearDown() {
-        RifeConfig.tools().setDefaultTimeZone(null);
+        savedConfig_.close();
     }
 
     private BeanImpl getPopulatedBean() {

@@ -6,6 +6,13 @@ package rife.config;
 
 import org.junit.jupiter.api.Test;
 import rife.config.exceptions.DateFormatInitializationException;
+import rife.template.TemplateFactory;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 
 import java.time.*;
 import java.util.*;
@@ -290,5 +297,187 @@ public class TestRifeConfig {
         assertTrue(suffixes.contains("css"));
         assertThrows(UnsupportedOperationException.class, () -> suffixes.remove("css"));
         assertTrue(RifeConfig.EngineConfig.DEFAULT_PASS_THROUGH_SUFFIXES.contains("css"));
+    }
+    @Test
+    void testSaveRestoresEverySetting()
+    throws Exception {
+        var config = new RifeConfig();
+        var originals = settingValues(config);
+
+        try (var saved = config.save()) {
+            changeEverySetting(config);
+            assertNotEquals(originals, settingValues(config));
+        }
+
+        assertEquals(originals, settingValues(config));
+    }
+
+    @Test
+    void testSaveRestoresSettingsChangedInPlace()
+    throws Exception {
+        var config = new RifeConfig();
+        useChangeableValues(config);
+        var originals = settingValues(config);
+
+        var saved = config.save();
+        changeEverySettingInPlace(config);
+        assertNotEquals(originals, settingValues(config));
+        saved.close();
+        assertEquals(originals, settingValues(config));
+
+        changeEverySettingInPlace(config);
+        saved.close();
+        assertEquals(originals, settingValues(config));
+    }
+
+    @Test
+    void testSaveKeepsUnchangeableDefaults() {
+        var config = new RifeConfig();
+        try (var saved = config.save()) {
+            config.engine.setPassThroughSuffixes(new HashSet<>(Set.of("changed")));
+            config.engine.setGzipCompressionTypes(new ArrayList<>(List.of("changed")));
+        }
+        assertSame(RifeConfig.EngineConfig.DEFAULT_PASS_THROUGH_SUFFIXES, config.engine.getPassThroughSuffixes());
+        assertSame(RifeConfig.EngineConfig.DEFAULT_GZIP_COMPRESSION_TYPES, config.engine.getGzipCompressionTypes());
+    }
+
+    @Test
+    void testSaveKeepsResourceBundlesApart() {
+        var config = new RifeConfig();
+        config.template.setDefaultResourceBundles(TemplateFactory.HTML, List.of("before"));
+        try (var saved = config.save()) {
+            config.template.setDefaultResourceBundles(TemplateFactory.TXT, List.of("during"));
+        }
+        assertEquals(List.of("before"), config.template.getDefaultResourceBundles(TemplateFactory.HTML));
+        assertNull(config.template.getDefaultResourceBundles(TemplateFactory.TXT));
+    }
+
+    @Test
+    void testSaveCanBeClosedMoreThanOnce() {
+        var config = new RifeConfig();
+        var saved = config.save();
+        config.engine.setProxyRootUrl("https://example.com");
+        saved.close();
+        config.engine.setProxyRootUrl("https://example.org");
+        saved.close();
+        assertNull(config.engine.getProxyRootUrl());
+    }
+
+    @Test
+    void testWithSavedRestoresAfterException() {
+        var config = new RifeConfig();
+        var e = assertThrows(IOException.class, () -> config.withSaved(() -> {
+            config.engine.setProxyRootUrl("https://example.com");
+            throw new IOException("failed");
+        }));
+        assertEquals("failed", e.getMessage());
+        assertNull(config.engine.getProxyRootUrl());
+
+        config.withSaved(() -> config.engine.setProxyRootUrl("https://example.com"));
+        assertNull(config.engine.getProxyRootUrl());
+    }
+
+    private static List<Object> sections(RifeConfig config)
+    throws IllegalAccessException {
+        var sections = new ArrayList<>();
+        for (var field : RifeConfig.class.getFields()) {
+            if (!Modifier.isStatic(field.getModifiers())) {
+                sections.add(field.get(config));
+            }
+        }
+        assertFalse(sections.isEmpty());
+        return sections;
+    }
+
+    private static List<Field> settingFields(Object section) {
+        var fields = new ArrayList<Field>();
+        for (var field : section.getClass().getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers()) && !field.isSynthetic()) {
+                field.setAccessible(true);
+                fields.add(field);
+            }
+        }
+        return fields;
+    }
+
+    private static Map<String, Object> settingValues(RifeConfig config)
+    throws IllegalAccessException {
+        var values = new LinkedHashMap<String, Object>();
+        for (var section : sections(config)) {
+            for (var field : settingFields(section)) {
+                values.put(section.getClass().getSimpleName() + "." + field.getName(), copyValue(field.get(section)));
+            }
+        }
+        return values;
+    }
+
+    private static void changeEverySetting(RifeConfig config)
+    throws IllegalAccessException {
+        for (var section : sections(config)) {
+            for (var field : settingFields(section)) {
+                var type = field.getType();
+                Object value;
+                if (type == int.class) value = ((int) field.get(section)) + 1;
+                else if (type == long.class) value = ((long) field.get(section)) + 1;
+                else if (type == boolean.class) value = !((boolean) field.get(section));
+                else if (type == String.class) value = "changed";
+                else if (type == Charset.class) value = StandardCharsets.UTF_16;
+                else if (type == TimeZone.class) value = TimeZone.getTimeZone("Pacific/Chatham");
+                else if (type == Set.class) value = Set.of("changed");
+                else if (type == Collection.class) value = List.of("changed");
+                else if (type == HashMap.class) value = new HashMap<>(Map.of("CHANGED", List.of("changed")));
+                else throw new AssertionError("No changed value for " + field + " of type " + type);
+                field.set(section, value);
+            }
+        }
+    }
+    private static Object copyValue(Object value) {
+        if (value instanceof Set<?> set) return new HashSet<>(set);
+        if (value instanceof Collection<?> collection) return new ArrayList<>(collection);
+        if (value instanceof Map<?, ?> map) {
+            var copy = new HashMap<Object, Object>();
+            map.forEach((k, v) -> copy.put(k, copyValue(v)));
+            return copy;
+        }
+        if (value instanceof TimeZone zone) return zone.getID() + " " + zone.getRawOffset();
+        return value;
+    }
+
+    private static void useChangeableValues(RifeConfig config)
+    throws IllegalAccessException {
+        for (var section : sections(config)) {
+            for (var field : settingFields(section)) {
+                var type = field.getType();
+                if (type == Set.class) field.set(section, new LinkedHashSet<>(List.of("before")));
+                else if (type == Collection.class) field.set(section, new ArrayList<>(List.of("before")));
+                else if (type == HashMap.class) field.set(section, new HashMap<>(Map.of("BEFORE", new ArrayList<>(List.of("before")))));
+                else if (type == TimeZone.class) field.set(section, TimeZone.getTimeZone("Europe/Brussels"));
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void changeEverySettingInPlace(RifeConfig config)
+    throws IllegalAccessException {
+        for (var section : sections(config)) {
+            for (var field : settingFields(section)) {
+                var type = field.getType();
+                var value = field.get(section);
+                if (type == Set.class || type == Collection.class) {
+                    ((Collection<String>) value).add("changed");
+                } else if (type == HashMap.class) {
+                    var map = (HashMap<String, Collection<String>>) value;
+                    map.values().forEach(bundles -> bundles.add("changed"));
+                    map.put("CHANGED", new ArrayList<>(List.of("changed")));
+                } else if (type == TimeZone.class) {
+                    ((TimeZone) value).setRawOffset(((TimeZone) value).getRawOffset() + 60 * 60 * 1000);
+                } else if (type == int.class) field.set(section, ((int) value) + 1);
+                else if (type == long.class) field.set(section, ((long) value) + 1);
+                else if (type == boolean.class) field.set(section, !((boolean) value));
+                else if (type == String.class) field.set(section, "changed");
+                else if (type == Charset.class) field.set(section, StandardCharsets.UTF_16);
+                else throw new AssertionError("Unknown whether " + field + " of type " + type + " can be changed in place");
+            }
+        }
     }
 }

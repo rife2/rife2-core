@@ -950,8 +950,7 @@ public class TestDbMigrations {
 
     @Test
     void testConfiguredStateResource() {
-        var previous = RifeConfig.migrations().getStateResource();
-        try {
+        try (var saved = RifeConfig.instance().save()) {
             RifeConfig.migrations().setStateResource("custom/version");
             assertEquals("custom/version", RifeConfig.migrations().getStateResource());
 
@@ -975,8 +974,6 @@ public class TestDbMigrations {
             } catch (IllegalArgumentException e) {
                 assertTrue(e.getMessage().contains("empty"));
             }
-        } finally {
-            RifeConfig.migrations().setStateResource(previous);
         }
     }
 

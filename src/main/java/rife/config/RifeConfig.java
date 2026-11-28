@@ -84,6 +84,125 @@ public class RifeConfig {
         return instance().xml;
     }
 
+    /**
+     * Saves every setting of this {@code RifeConfig}, so that they can be
+     * restored by closing the returned instance.
+     * <p>
+     * Since {@code RifeConfig} is shared by the whole JVM, tests use this to
+     * undo the settings that they, or the sites they run, change:
+     * <pre>
+     * try (var saved = RifeConfig.instance().save()) {
+     *     RifeConfig.engine().setProxyRootUrl("https://example.com");
+     *     // ...
+     * }
+     * </pre>
+     * <p>
+     * Only the settings are restored, not what was already built from them,
+     * like templates that were compiled. A setting that's generated when it's
+     * first used, like the engine secret, goes back to not being set when it
+     * wasn't, and is generated again. Code that runs at the same time on
+     * other threads sees the changes too.
+     *
+     * @return the saved settings, that restore this {@code RifeConfig} when
+     * they're closed
+     * @see #withSaved
+     * @since 1.11.0
+     */
+    public Saved save() {
+        return new Saved(this);
+    }
+
+    /**
+     * Runs an action and restores every setting of this {@code RifeConfig}
+     * afterwards, also when the action throws.
+     *
+     * @param action the action to run
+     * @param <E>    the type of exception that the action can throw
+     * @throws E when the action threw it
+     * @see #save
+     * @since 1.11.0
+     */
+    public <E extends Exception> void withSaved(SavedAction<E> action)
+    throws E {
+        try (var saved = save()) {
+            action.run();
+        }
+    }
+
+    /**
+     * An action that {@link #withSaved} runs.
+     *
+     * @param <E> the type of exception that the action can throw
+     * @since 1.11.0
+     */
+    @FunctionalInterface
+    public interface SavedAction<E extends Exception> {
+        /**
+         * Runs the action.
+         *
+         * @throws E when the action fails
+         * @since 1.11.0
+         */
+        void run()
+        throws E;
+    }
+
+    /**
+     * The settings of a {@code RifeConfig}, saved by {@link #save}.
+     *
+     * @since 1.11.0
+     */
+    public static final class Saved implements AutoCloseable {
+        private final RifeConfig config_;
+        private final RifeConfig settings_ = new RifeConfig();
+
+        private Saved(RifeConfig config) {
+            config_ = config;
+            settings_.copyFrom(config);
+        }
+
+        /**
+         * Restores the saved settings. This can be called more than once.
+         *
+         * @since 1.11.0
+         */
+        @Override
+        public void close() {
+            config_.copyFrom(settings_);
+        }
+    }
+
+    // a saved collection is copied, since setters keep the collection they're
+    // given and getters return it, so it can be changed after it's saved;
+    // the immutable defaults are kept as they are
+    private static Collection<String> copyCollection(Collection<String> collection, Collection<String> unchangeable) {
+        if (null == collection || collection == unchangeable) {
+            return collection;
+        }
+        return new ArrayList<>(collection);
+    }
+
+    private static Set<String> copySet(Set<String> set, Set<String> unchangeable) {
+        if (null == set || set == unchangeable) {
+            return set;
+        }
+        return new LinkedHashSet<>(set);
+    }
+
+    private void copyFrom(RifeConfig other) {
+        global.copyFrom(other.global);
+        authentication.copyFrom(other.authentication);
+        database.copyFrom(other.database);
+        cmf.copyFrom(other.cmf);
+        engine.copyFrom(other.engine);
+        migrations.copyFrom(other.migrations);
+        resources.copyFrom(other.resources);
+        scheduler.copyFrom(other.scheduler);
+        template.copyFrom(other.template);
+        tools.copyFrom(other.tools);
+        xml.copyFrom(other.xml);
+    }
+
     public final GlobalConfig global = new GlobalConfig();
     public final AuthenticationConfig authentication = new AuthenticationConfig();
     public final DatabaseConfig database = new DatabaseConfig();
@@ -99,6 +218,11 @@ public class RifeConfig {
     public class GlobalConfig {
         private String tempPath_ = StringUtils.stripFromEnd(System.getProperty("java.io.tmpdir"), File.separator);
         private int autoReloadDelay_ = DEFAULT_AUTO_RELOAD_DELAY;
+
+        private void copyFrom(GlobalConfig other) {
+            tempPath_ = other.tempPath_;
+            autoReloadDelay_ = other.autoReloadDelay_;
+        }
 
         public static final int DEFAULT_AUTO_RELOAD_DELAY = 10 * 1000;
 
@@ -142,6 +266,27 @@ public class RifeConfig {
         private String tableRoleLink_ = DEFAULT_TABLE_ROLELINK;
         private String tableAuthentication_ = DEFAULT_TABLE_AUTHENTICATION;
         private String tableRemember_ = DEFAULT_TABLE_REMEMBER;
+
+        private void copyFrom(AuthenticationConfig other) {
+            loginMinimumLength_ = other.loginMinimumLength_;
+            loginMaximumLength_ = other.loginMaximumLength_;
+            passwordMinimumLength_ = other.passwordMinimumLength_;
+            passwordMaximumLength_ = other.passwordMaximumLength_;
+            roleNameMaximumLength_ = other.roleNameMaximumLength_;
+            sessionDuration_ = other.sessionDuration_;
+            sessionPurgeFrequency_ = other.sessionPurgeFrequency_;
+            sessionPurgeScale_ = other.sessionPurgeScale_;
+            sessionRestrictAuthData_ = other.sessionRestrictAuthData_;
+            rememberDuration_ = other.rememberDuration_;
+            rememberPurgeFrequency_ = other.rememberPurgeFrequency_;
+            rememberPurgeScale_ = other.rememberPurgeScale_;
+            tableRole_ = other.tableRole_;
+            sequenceRole_ = other.sequenceRole_;
+            tableUser_ = other.tableUser_;
+            tableRoleLink_ = other.tableRoleLink_;
+            tableAuthentication_ = other.tableAuthentication_;
+            tableRemember_ = other.tableRemember_;
+        }
 
         public static final int DEFAULT_LOGIN_MINIMUM_LENGTH = 5;
         public static final int DEFAULT_LOGIN_MAXIMUM_LENGTH = 40;
@@ -339,6 +484,19 @@ public class RifeConfig {
         private String tableContentStoreRawInfo_ = DEFAULT_TABLE_CONTENT_STORE_RAW_INFO;
         private String tableContentStoreRawChunk_ = DEFAULT_TABLE_CONTENT_STORE_RAW_CHUNK;
 
+        private void copyFrom(CmfConfig other) {
+            sequenceContentRepository_ = other.sequenceContentRepository_;
+            sequenceContentInfo_ = other.sequenceContentInfo_;
+            tableContentRepository_ = other.tableContentRepository_;
+            tableContentInfo_ = other.tableContentInfo_;
+            tableContentAttribute_ = other.tableContentAttribute_;
+            tableContentProperty_ = other.tableContentProperty_;
+            tableContentStoreImage_ = other.tableContentStoreImage_;
+            tableContentStoreText_ = other.tableContentStoreText_;
+            tableContentStoreRawInfo_ = other.tableContentStoreRawInfo_;
+            tableContentStoreRawChunk_ = other.tableContentStoreRawChunk_;
+        }
+
         public static final String DEFAULT_SEQUENCE_CONTENT_REPOSITORY = "SEQ_CONTENT_REPOSITORY";
         public static final String DEFAULT_SEQUENCE_CONTENT_INFO = "SEQ_CONTENT_INFO";
         public static final String DEFAULT_TABLE_CONTENT_REPOSITORY = "ContentRepository";
@@ -445,6 +603,11 @@ public class RifeConfig {
         private int transactionTimeout_ = DEFAULT_TRANSACTION_TIMEOUT;
         private boolean sqlDebugTrace_ = DEFAULT_SQL_DEBUG_TRACE;
 
+        private void copyFrom(DatabaseConfig other) {
+            transactionTimeout_ = other.transactionTimeout_;
+            sqlDebugTrace_ = other.sqlDebugTrace_;
+        }
+
         private static final int DEFAULT_TRANSACTION_TIMEOUT = 0;    // 0 seconds : turned off
         private static final boolean DEFAULT_SQL_DEBUG_TRACE = false;
 
@@ -490,6 +653,31 @@ public class RifeConfig {
         private String csrfParameterName_ = DEFAULT_CSRF_PARAMETER_NAME;
         private String csrfHeaderName_ = DEFAULT_CSRF_HEADER_NAME;
         private String secret_ = null;
+
+        private void copyFrom(EngineConfig other) {
+            continuationDuration_ = other.continuationDuration_;
+            continuationPurgeFrequency_ = other.continuationPurgeFrequency_;
+            continuationPurgeScale_ = other.continuationPurgeScale_;
+            defaultContentType_ = other.defaultContentType_;
+            prettyEngineExceptions_ = other.prettyEngineExceptions_;
+            logEngineExceptions_ = other.logEngineExceptions_;
+            fileUploadPath_ = other.fileUploadPath_;
+            fileUploadSizeLimit_ = other.fileUploadSizeLimit_;
+            fileUploadSizeCheck_ = other.fileUploadSizeCheck_;
+            fileUploadSizeException_ = other.fileUploadSizeException_;
+            globalNoCacheHeaders_ = other.globalNoCacheHeaders_;
+            gzipCompression_ = other.gzipCompression_;
+            gzipCompressionTypes_ = copyCollection(other.gzipCompressionTypes_, DEFAULT_GZIP_COMPRESSION_TYPES);
+            proxyRootUrl_ = other.proxyRootUrl_;
+            webappContextPath_ = other.webappContextPath_;
+            passThroughSuffixes = copySet(other.passThroughSuffixes, DEFAULT_PASS_THROUGH_SUFFIXES);
+            requestEncoding_ = other.requestEncoding_;
+            responseEncoding_ = other.responseEncoding_;
+            csrfCookieName_ = other.csrfCookieName_;
+            csrfParameterName_ = other.csrfParameterName_;
+            csrfHeaderName_ = other.csrfHeaderName_;
+            secret_ = other.secret_;
+        }
 
         /**
          * The default duration is 20 minutes.
@@ -1053,6 +1241,10 @@ public class RifeConfig {
     public class MigrationsConfig {
         private String stateResource_ = DEFAULT_STATE_RESOURCE;
 
+        private void copyFrom(MigrationsConfig other) {
+            stateResource_ = other.stateResource_;
+        }
+
         public static final String DEFAULT_STATE_RESOURCE = "rife/migrations/version";
 
         public String getStateResource() {
@@ -1069,6 +1261,10 @@ public class RifeConfig {
 
     public class ResourcesConfig {
         private String tableResources_ = DEFAULT_TABLE_RESOURCES;
+
+        private void copyFrom(ResourcesConfig other) {
+            tableResources_ = other.tableResources_;
+        }
 
         private static final String DEFAULT_TABLE_RESOURCES = "Resources";
 
@@ -1090,6 +1286,16 @@ public class RifeConfig {
         private String tableTask_ = DEFAULT_TABLE_TASK;
         private String sequenceTask_ = DEFAULT_SEQUENCE_TASK;
         private String tableTaskOption_ = DEFAULT_TABLE_TASKOPTION;
+
+        private void copyFrom(SchedulerConfig other) {
+            taskTypeMaximumLength_ = other.taskTypeMaximumLength_;
+            taskFrequencyMaximumLength_ = other.taskFrequencyMaximumLength_;
+            taskoptionValueMaximumLength_ = other.taskoptionValueMaximumLength_;
+            taskoptionNameMaximumLength_ = other.taskoptionNameMaximumLength_;
+            tableTask_ = other.tableTask_;
+            sequenceTask_ = other.sequenceTask_;
+            tableTaskOption_ = other.tableTaskOption_;
+        }
 
         public static final int DEFAULT_TASK_TYPE_MAXIMUM_LENGTH = 255;
         public static final int DEFAULT_TASK_FREQUENCY_MAXIMUM_LENGTH = 255;
@@ -1169,6 +1375,18 @@ public class RifeConfig {
         private boolean generateClasses_ = DEFAULT_GENERATE_CLASSES;
         private String defaultEncoding_ = null;
         private HashMap<String, Collection<String>> defaultResourceBundles_ = null;
+
+        private void copyFrom(TemplateConfig other) {
+            autoReload_ = other.autoReload_;
+            generationPath_ = other.generationPath_;
+            generateClasses_ = other.generateClasses_;
+            defaultEncoding_ = other.defaultEncoding_;
+            defaultResourceBundles_ = null;
+            if (other.defaultResourceBundles_ != null) {
+                defaultResourceBundles_ = new HashMap<>();
+                other.defaultResourceBundles_.forEach((type, bundles) -> defaultResourceBundles_.put(type, copyCollection(bundles, null)));
+            }
+        }
 
         public static final boolean DEFAULT_TEMPLATE_AUTO_RELOAD = true;
         public static final String DEFAULT_TEMPLATES_RIFE_FOLDER = "rife_templates";
@@ -1258,6 +1476,19 @@ public class RifeConfig {
         private String defaultInputTimeFormat_ = DEFAULT_INPUT_TIME_FORMAT;
         private String defaultLongDateFormat_;
         private int maxVisualUrlLength_ = DEFAULT_MAX_VISUAL_URL_LENGTH;
+
+        private void copyFrom(ToolsConfig other) {
+            resourceBundleAutoReload_ = other.resourceBundleAutoReload_;
+            defaultResourceBundle_ = other.defaultResourceBundle_;
+            defaultLanguage_ = other.defaultLanguage_;
+            defaultCountry_ = other.defaultCountry_;
+            defaultTimeZone_ = other.defaultTimeZone_ == null ? null : (TimeZone) other.defaultTimeZone_.clone();
+            defaultShortDateFormat_ = other.defaultShortDateFormat_;
+            defaultInputDateFormat_ = other.defaultInputDateFormat_;
+            defaultInputTimeFormat_ = other.defaultInputTimeFormat_;
+            defaultLongDateFormat_ = other.defaultLongDateFormat_;
+            maxVisualUrlLength_ = other.maxVisualUrlLength_;
+        }
 
         public static final boolean DEFAULT_RESOURCE_BUNDLE_AUTO_RELOAD = true;
         public static final String DEFAULT_RESOURCE_BUNDLE = null;
@@ -1502,6 +1733,10 @@ public class RifeConfig {
 
     public class XmlConfig {
         private boolean xmlValidation_ = DEFAULT_XML_VALIDATION;
+
+        private void copyFrom(XmlConfig other) {
+            xmlValidation_ = other.xmlValidation_;
+        }
 
         private static final boolean DEFAULT_XML_VALIDATION = false;
 

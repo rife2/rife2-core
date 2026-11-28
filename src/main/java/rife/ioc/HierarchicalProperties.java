@@ -216,7 +216,8 @@ public class HierarchicalProperties {
      *
      * @param name  the name that will be associated with the property
      * @param value the property value that will be associated with the
-     *              specified name
+     *              specified name, {@code null} is stored as a property
+     *              without a value
      * @return this {@code HierarchicalProperties} instance
      * @see #put(String, Object)
      * @see #putAll
@@ -224,6 +225,10 @@ public class HierarchicalProperties {
      */
     public HierarchicalProperties put(String name, PropertyValue value) {
         clearCaches();
+
+        if (null == value) {
+            value = new PropertyValueObject(null);
+        }
 
         if (null == properties_) {
             properties_ = new LinkedHashMap<>();
@@ -367,11 +372,15 @@ public class HierarchicalProperties {
     /**
      * Checks the {@code HierarchicalProperties} hierarchy for the
      * presence of the specified name.
+     * <p>
+     * A name that's present can still have an empty value, use
+     * {@link #hasValue} to check that it's set.
      *
      * @param name the name whose presence will be checked
      * @return {@code true} if the name was found; or
      * <p>{@code false} otherwise
      * @see #get
+     * @see #hasValue
      * @since 1.0
      */
     public boolean contains(String name) {
@@ -395,6 +404,39 @@ public class HierarchicalProperties {
         }
 
         return false;
+    }
+
+    /**
+     * Checks whether the specified name has a value in the
+     * {@code HierarchicalProperties} hierarchy, with the same rule as
+     * {@link #getValueString(String, String) getValueString}: a value
+     * that's {@code null} or an empty string counts as not set.
+     * <p>
+     * Only the nearest property with this name is checked, an empty value
+     * hides the values of the same name further up the hierarchy. A value
+     * that isn't static, like a template, isn't evaluated and counts as set.
+     *
+     * @param name the name whose value will be checked
+     * @return {@code true} if the name was found with a value; or
+     * <p>{@code false} otherwise
+     * @throws PropertyValueException when an error occurred while retrieving the
+     *                                property value
+     * @see #contains
+     * @see #getValueString
+     * @since 1.11.0
+     */
+    public boolean hasValue(String name)
+    throws PropertyValueException {
+        var property = get(name);
+        if (null == property) {
+            return false;
+        }
+        if (!property.isStatic()) {
+            return true;
+        }
+
+        var value = property.getValueString();
+        return value != null && !value.isEmpty();
     }
 
     /**
@@ -435,6 +477,9 @@ public class HierarchicalProperties {
     /**
      * Retrieves the value of {@code PropertyValue} for a specific name from
      * the {@code HierarchicalProperties} hierarchy.
+     * <p>
+     * An empty string is returned as it's stored, unlike
+     * {@link #getValueString(String) getValueString} that treats it as not set.
      *
      * @param name the name whose associated value will be returned
      * @return the associated {@code PropertyValue}; or
@@ -489,10 +534,12 @@ public class HierarchicalProperties {
      *
      * @param name the name whose associated value will be returned
      * @return the string value of the retrieved {@code PropertyValue}; or
-     * <p>{@code null} if the name could not be found
+     * <p>{@code null} if the name could not be found or if the value was
+     * {@code null} or an empty string
      * @throws PropertyValueException when an error occurred while retrieving the
      *                                property value
      * @see #get
+     * @see #hasValue
      * @see #getValueString(String, String)
      * @see #getValueTyped
      * @since 1.0

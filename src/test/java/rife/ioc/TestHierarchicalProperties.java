@@ -605,6 +605,51 @@ public class TestHierarchicalProperties {
     }
 
     @Test
+    void testHasValue() {
+        var properties = new HierarchicalProperties();
+        properties.put("text", "value");
+        properties.put("blank", " ");
+        properties.put("empty", "");
+        properties.put("empty_builder", new StringBuilder());
+        properties.put("null_object", (Object) null);
+        properties.put("null_property", (PropertyValue) null);
+        properties.put("template", new PropertyValueTemplate("html", "unknown_template"));
+
+        assertTrue(properties.hasValue("text"));
+        assertTrue(properties.hasValue("blank"));
+        assertFalse(properties.hasValue("empty"));
+        assertFalse(properties.hasValue("empty_builder"));
+        assertFalse(properties.hasValue("null_object"));
+        assertFalse(properties.hasValue("null_property"));
+        assertTrue(properties.hasValue("template"));
+        assertFalse(properties.hasValue("inexistent"));
+
+        assertTrue(properties.contains("empty"));
+        assertTrue(properties.contains("null_property"));
+    }
+
+    @Test
+    void testNearerPropertyWithoutValueHidesParent() {
+        var parent = new HierarchicalProperties();
+        parent.put("empty", "parent value");
+        parent.put("null_property", "parent value");
+        var child = new HierarchicalProperties().parent(parent);
+        child.put("empty", "");
+        child.put("null_property", (PropertyValue) null);
+
+        assertFalse(child.hasValue("empty"));
+        assertEquals("", child.getValue("empty"));
+        assertNull(child.getValueString("empty"));
+
+        assertFalse(child.hasValue("null_property"));
+        assertTrue(child.contains("null_property"));
+        assertNotNull(child.get("null_property"));
+        assertNull(child.getValue("null_property"));
+        assertNull(child.getValueString("null_property"));
+        assertEquals("default", child.getValueString("null_property", "default"));
+    }
+
+    @Test
     void testGetValueTyped() {
         var properties = new HierarchicalProperties();
         Object value1 = new StringBuffer("test");

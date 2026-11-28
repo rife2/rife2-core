@@ -87,8 +87,9 @@ public class AbstractRife2Build extends Project {
 
     void propagateJavaProperties(JavaOptions options, String... names) {
         for (var name : names) {
-            if (properties().contains(name)) {
-                options.property(name, properties().getValueString(name));
+            var value = properties().getValueString(name);
+            if (value != null) {
+                options.property(name, value);
             }
         }
     }

@@ -269,6 +269,22 @@ public class TestRifeConfig {
     }
 
     @Test
+    void testDefaultPassThroughSuffixesHaveContentTypes() {
+        for (var suffix : RifeConfig.EngineConfig.DEFAULT_PASS_THROUGH_SUFFIXES) {
+            assertNotNull(RifeConfig.Mime.getMimeType(suffix), suffix);
+        }
+        assertEquals("application/json", RifeConfig.Mime.getMimeType("json"));
+    }
+
+    @Test
+    void testDefaultPassThroughSuffixesIncludeCurrentWebTypes() {
+        for (var suffix : List.of("avif", "apng", "webp", "jxl", "woff", "woff2", "mjs", "wasm", "map", "webmanifest",
+                                  "webm", "ogv", "m4v", "opus", "oga", "7z", "bz2", "tar", "tgz", "xz")) {
+            assertTrue(RifeConfig.EngineConfig.DEFAULT_PASS_THROUGH_SUFFIXES.contains(suffix), suffix);
+        }
+    }
+
+    @Test
     void testDefaultPassThroughSuffixesCantBeChanged() {
         var suffixes = new RifeConfig().engine.getPassThroughSuffixes();
         assertTrue(suffixes.contains("css"));

@@ -540,10 +540,14 @@ public class RifeConfig {
         public static final String DEFAULT_PROXY_ROOT_URL = null;
         public static final String DEFAULT_WEBAPP_CONTEXT_PATH = null;
         public static final Set<String> DEFAULT_PASS_THROUGH_SUFFIXES = Set.of(
+            "7z",
             "aac",
+            "apng",
             "arj",
             "avi",
+            "avif",
             "bmp",
+            "bz2",
             "class",
             "css",
             "flac",
@@ -557,20 +561,36 @@ public class RifeConfig {
             "jpeg",
             "jpg",
             "js",
+            "jxl",
             "m4a",
+            "m4v",
+            "map",
+            "mjs",
             "mov",
             "mp3",
             "mp4",
             "mpg",
+            "oga",
             "ogg",
+            "ogv",
+            "opus",
             "otf",
             "png",
             "svg",
             "swf",
+            "tar",
+            "tgz",
             "ttf",
             "txt",
+            "wasm",
             "wav",
+            "webm",
+            "webmanifest",
+            "webp",
             "wma",
+            "woff",
+            "woff2",
+            "xz",
             "z",
             "zip"
         );
@@ -993,6 +1013,36 @@ public class RifeConfig {
             put("avi", "video/x-msvideo");
             put("movie", "video/x-sgi-movie");
             put("ice", "x-conference/x-cooltalk");
+            put("7z", "application/x-7z-compressed");
+            put("aac", "audio/aac");
+            put("apng", "image/apng");
+            put("arj", "application/x-arj");
+            put("avif", "image/avif");
+            put("bz2", "application/x-bzip2");
+            put("flac", "audio/flac");
+            put("gz", "application/gzip");
+            put("jar", "application/java-archive");
+            put("json", "application/json");
+            put("jxl", "image/jxl");
+            put("m4a", "audio/mp4");
+            put("m4v", "video/mp4");
+            put("map", "application/json");
+            put("mp4", "video/mp4");
+            put("oga", "audio/ogg");
+            put("ogv", "video/ogg");
+            put("opus", "audio/ogg");
+            put("otf", "font/otf");
+            put("tgz", "application/gzip");
+            put("ttf", "font/ttf");
+            put("wasm", "application/wasm");
+            put("webm", "video/webm");
+            put("webmanifest", "application/manifest+json");
+            put("webp", "image/webp");
+            put("wma", "audio/x-ms-wma");
+            put("woff", "font/woff");
+            put("woff2", "font/woff2");
+            put("xz", "application/x-xz");
+            put("z", "application/x-compress");
         }};
 
         public static String getMimeType(String extension) {

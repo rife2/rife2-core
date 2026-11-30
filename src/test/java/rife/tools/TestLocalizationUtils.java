@@ -7,6 +7,12 @@ package rife.tools;
 import org.junit.jupiter.api.Test;
 import rife.config.RifeConfig;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -14,6 +20,7 @@ import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TestLocalizationUtils {
     @Test
@@ -73,5 +80,30 @@ public class TestLocalizationUtils {
         } finally {
             Files.deleteIfExists(file);
         }
+    }
+
+    @Test
+    void testReloadingBundleClosesItsSource()
+    throws Exception {
+        var closed = new boolean[1];
+        var url = new URL(null, "test:bundle.properties", new URLStreamHandler() {
+            protected URLConnection openConnection(URL u) {
+                return new URLConnection(u) {
+                    public void connect() {
+                    }
+
+                    public InputStream getInputStream() {
+                        return new ByteArrayInputStream("key=value".getBytes(StandardCharsets.UTF_8)) {
+                            public void close() {
+                                closed[0] = true;
+                            }
+                        };
+                    }
+                };
+            }
+        });
+
+        assertEquals("value", new ReloadingBundle(url).getString("key"));
+        assertTrue(closed[0]);
     }
 }

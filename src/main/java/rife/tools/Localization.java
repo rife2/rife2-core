@@ -356,9 +356,9 @@ class ReloadingBundle extends ResourceBundle {
         properties_ = new Properties();
         var connection = resource.openConnection();
         connection.setUseCaches(false);
-        var resourceAsStream = connection.getInputStream();
-        var read = new InputStreamReader(resourceAsStream, StandardCharsets.UTF_8);
-        properties_.load(read);
+        try (var read = new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8)) {
+            properties_.load(read);
+        }
     }
 
     protected Object handleGetObject(String key) {

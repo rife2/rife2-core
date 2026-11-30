@@ -23,6 +23,7 @@ public class Localization {
     private static final HashMap<String, ResourceBundle> resourceBundlesOpened_ = new HashMap<>();
     private static final HashMap<String, Long> resourceBundleModificationTimes_ = new HashMap<>();
     private static final HashMap<String, Long> resourceBundleLastChecks_ = new HashMap<>();
+    private static volatile long resourceBundleChecksExpired_ = 0;
 
     public static String extractLocalizedUrl(String url) {
         if (null == url) {
@@ -197,6 +198,24 @@ public class Localization {
         return result;
     }
 
+    /**
+     * Makes the next lookup of each resource bundle check whether its
+     * source changed, even when it was checked less than the auto reload
+     * delay ago.
+     *
+     * @since 1.11.0
+     */
+    public static void expireResourceBundleChecks() {
+        resourceBundleChecksExpired_ = System.currentTimeMillis();
+    }
+
+    // a check made at the moment of an expiry may have read the source just before it changed
+    private static boolean checkedRecently(Long lastCheck) {
+        return lastCheck != null &&
+               lastCheck > resourceBundleChecksExpired_ &&
+               System.currentTimeMillis() - lastCheck <= RifeConfig.global().getAutoReloadDelay();
+    }
+
     public static ResourceBundle getResourceBundle(String basename, Locale locale) {
         ResourceBundle result = null;
         if (null != locale) {
@@ -205,8 +224,7 @@ public class Localization {
             // see if the resource bundle reload is deactivated and thus fetch a previous copy without
             // looking up the resource
             if (!RifeConfig.tools().getResourceBundleAutoReload() ||
-                (resourceBundleLastChecks_.containsKey(most_detailed_candidate) &&
-                    (System.currentTimeMillis() - resourceBundleLastChecks_.get(most_detailed_candidate) <= RifeConfig.global().getAutoReloadDelay()))) {
+                checkedRecently(resourceBundleLastChecks_.get(most_detailed_candidate))) {
                 result = resourceBundlesOpened_.get(most_detailed_candidate);
 
                 if (result != null) {

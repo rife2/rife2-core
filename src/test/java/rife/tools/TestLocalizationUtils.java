@@ -5,7 +5,11 @@
 package rife.tools;
 
 import org.junit.jupiter.api.Test;
+import rife.config.RifeConfig;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,6 +51,27 @@ public class TestLocalizationUtils {
             assertEquals("nl b", german.getString("b"));
         } finally {
             Locale.setDefault(default_locale);
+        }
+    }
+
+    @Test
+    void testExpiredChecksSeeChangedBundles()
+    throws Exception {
+        var classes = Path.of(TestLocalizationUtils.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        var file = classes.resolve("TestExpiredBundle_en.properties");
+        try (var saved = RifeConfig.instance().save()) {
+            RifeConfig.global().setAutoReloadDelay(60000);
+            Files.writeString(file, "key=first");
+            assertEquals("first", Localization.getResourceBundle("TestExpiredBundle", Locale.ENGLISH).getString("key"));
+
+            Files.writeString(file, "key=second");
+            Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000));
+            assertEquals("first", Localization.getResourceBundle("TestExpiredBundle", Locale.ENGLISH).getString("key"));
+
+            Localization.expireResourceBundleChecks();
+            assertEquals("second", Localization.getResourceBundle("TestExpiredBundle", Locale.ENGLISH).getString("key"));
+        } finally {
+            Files.deleteIfExists(file);
         }
     }
 }

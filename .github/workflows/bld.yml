@@ -104,6 +104,12 @@ jobs:
           java-version: ${{ matrix.java-version }}
           check-latest: true
 
+      - name: Cache the bld distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.bld/dist
+          key: ${{ runner.os }}-bld-dist-${{ hashFiles('lib/bld/bld-wrapper.properties') }}
+
       - name: Run tests
         run: >-
           ./bld clean download compile test
@@ -133,6 +139,12 @@ jobs:
           java-version: ${{ matrix.java-version }}
           check-latest: true
 
+      - name: Cache the bld distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.bld/dist
+          key: ${{ runner.os }}-bld-dist-${{ hashFiles('lib/bld/bld-wrapper.properties') }}
+
       - name: Run tests
         run: >-
           ./bld clean download compile test
@@ -161,6 +173,12 @@ jobs:
           distribution: "corretto"
           java-version: ${{ matrix.java-version }}
           check-latest: true
+
+      - name: Cache the bld distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.bld/dist
+          key: ${{ runner.os }}-bld-dist-${{ hashFiles('lib/bld/bld-wrapper.properties') }}
 
       - name: Run tests
         run: >-

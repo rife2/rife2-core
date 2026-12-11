@@ -6,12 +6,27 @@ package rife.database.types;
 
 import rife.tools.StringUtils;
 
+import java.util.function.UnaryOperator;
+
 public final class SqlArrays {
     private SqlArrays() {
         // no-op
     }
 
     public static String convertArray(Object[] array) {
+        return convertArray(array, StringUtils::encodeSql);
+    }
+
+    /**
+     * Converts an array to its SQL representation, encoding its text
+     * elements with the provided encoder.
+     *
+     * @param array   the array to convert
+     * @param encoder encodes the text of an element for inside a string literal
+     * @return the SQL representation of the array
+     * @since 1.11
+     */
+    public static String convertArray(Object[] array, UnaryOperator<String> encoder) {
         if (null == array) {
             return SqlNull.NULL.toString();
         } else {
@@ -21,13 +36,13 @@ public final class SqlArrays {
                 if (null == array_field) {
                     result.append(SqlNull.NULL);
                 } else if (array_field instanceof String) {
-                    result.append("'").append(StringUtils.encodeSql((String) array_field)).append("'");
+                    result.append("'").append(encoder.apply((String) array_field)).append("'");
                 } else if (array_field instanceof StringBuilder) {
-                    result.append("'").append(StringUtils.encodeSql(array_field.toString())).append("'");
+                    result.append("'").append(encoder.apply(array_field.toString())).append("'");
                 } else if (array_field instanceof StringBuffer) {
-                    result.append("'").append(StringUtils.encodeSql(array_field.toString())).append("'");
+                    result.append("'").append(encoder.apply(array_field.toString())).append("'");
                 } else if (array_field instanceof Object[]) {
-                    result.append(convertArray((Object[]) array_field));
+                    result.append(convertArray((Object[]) array_field, encoder));
                 } else {
                     result.append(array_field);
                 }

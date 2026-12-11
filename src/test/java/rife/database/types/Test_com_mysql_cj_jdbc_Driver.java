@@ -27,6 +27,9 @@ public class Test_com_mysql_cj_jdbc_Driver {
         assertEquals(db_types.getSqlValue(new StringBuffer("kkdfkj'jfoodf")), "'kkdfkj''jfoodf'");
         assertEquals(db_types.getSqlValue('K'), "'K'");
         assertEquals(db_types.getSqlValue('\''), "''''");
+        assertEquals(db_types.getSqlValue("a\\' OR 1=1 -- "), "'a\\\\'' OR 1=1 -- '");
+        assertEquals(db_types.getSqlValue('\\'), "'\\\\'");
+        assertEquals(db_types.getSqlValue(new String[]{"a\\", "b"}), "{'a\\\\','b'}");
         var cal = Calendar.getInstance();
         cal.set(2002, Calendar.JUNE, 18, 18, 45, 40);
         assertEquals(db_types.getSqlValue(Convert.toSqlTime(cal)), "'18:45:40'");

@@ -463,7 +463,7 @@ public class CreateTable extends AbstractQuery implements Cloneable {
                         if (ClassUtils.isNumeric(column_type)) {
                             check(column_name + " != " + constrained_property.getNotEqual());
                         } else if (ClassUtils.isText(column_type)) {
-                            check(column_name + " != '" + StringUtils.encodeSql(constrained_property.getNotEqual().toString()) + "'");
+                            check(column_name + " != " + datasource_.getSqlConversion().getSqlValue(constrained_property.getNotEqual().toString()));
                         }
                     }
 
@@ -502,22 +502,18 @@ public class CreateTable extends AbstractQuery implements Cloneable {
 
             // handle in list constraints
             if (in_list_values != null) {
-                for (var i = 0; i < in_list_values.length; i++) {
-                    in_list_values[i] = StringUtils.encodeSql(in_list_values[i]);
+                if (ClassUtils.isText(column_type) || column_type.isEnum()) {
+                    for (var i = 0; i < in_list_values.length; i++) {
+                        in_list_values[i] = datasource_.getSqlConversion().getSqlValue(in_list_values[i]);
+                    }
                 }
 
                 var check_constraint = new StringBuilder();
-                var seperator = "";
-                if (ClassUtils.isText(column_type) || column_type.isEnum()) {
-                    seperator = "'";
-                }
                 check_constraint.append(column_name);
                 check_constraint.append(" IS NULL OR ");
                 check_constraint.append(column_name);
                 check_constraint.append(" IN (");
-                check_constraint.append(seperator);
-                check_constraint.append(StringUtils.join(in_list_values, seperator + "," + seperator));
-                check_constraint.append(seperator);
+                check_constraint.append(StringUtils.join(in_list_values, ","));
                 check_constraint.append(")");
                 check(check_constraint.toString());
             }

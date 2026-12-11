@@ -321,6 +321,26 @@ public class TestDbQueryManager {
 
     @ParameterizedTest
     @ArgumentsSource(TestDatasources.class)
+    void testTextValuesStayInsideTheirLiteral(Datasource datasource) {
+        var manager = new DbQueryManager(datasource);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            var values = new String[]{"a\\", "b\\'", "c'\\", "\\\\"};
+            for (var i = 0; i < values.length; i++) {
+                manager.executeUpdate(new Insert(datasource).into("tbltest").field("id", i).field("stringcol", values[i]));
+            }
+            for (var i = 0; i < values.length; i++) {
+                assertEquals(i, manager.executeGetFirstInt(new Select(datasource).from("tbltest").field("id").where("stringcol", "=", values[i])), values[i]);
+            }
+
+            assertEquals(0, manager.executeGetFirstInt(new Select(datasource).from("tbltest").field("COUNT(*)").where("stringcol", "=", "\\' OR 1=1 -- ")));
+        } finally {
+            tearDown(datasource);
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
     void testFailedStatementRestoresIsolationBeforeReleasingConnection(Datasource datasource)
     throws Exception {
         // a single connection, so that the other transaction gets the one

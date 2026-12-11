@@ -203,6 +203,30 @@ public class TestCreateTableMysql extends TestCreateTable {
         execute(query);
     }
 
+    public static class BackslashConstrained extends rife.validation.Validation {
+        private String listed_;
+        private String other_;
+
+        public String getListed()             { return listed_; }
+        public void setListed(String listed)  { listed_ = listed; }
+        public String getOther()              { return other_; }
+        public void setOther(String other)    { other_ = other; }
+
+        protected void activateValidation() {
+            addConstraint(new rife.validation.ConstrainedProperty("listed").maxLength(10).inList("a\\b", "c"));
+            addConstraint(new rife.validation.ConstrainedProperty("other").maxLength(10).notEqual("d\\"));
+        }
+    }
+
+    @DatasourceEnabledIf(TestDatasourceIdentifier.MYSQL)
+    void testColumnsBeanConstrainedBackslashMysql() {
+        var query = new CreateTable(MYSQL);
+        query.table("tablename")
+            .columns(BackslashConstrained.class);
+        assertEquals("CREATE TABLE tablename (listed VARCHAR(10), other VARCHAR(10), CHECK (listed IS NULL OR listed IN ('a\\\\b','c')), CHECK (other != 'd\\\\'))", query.getSql());
+        execute(query);
+    }
+
     @DatasourceEnabledIf(TestDatasourceIdentifier.MYSQL)
     void testNullableMysql() {
         var query = new CreateTable(MYSQL);

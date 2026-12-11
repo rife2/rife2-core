@@ -18,6 +18,13 @@ import java.util.Calendar;
 import java.util.Date;
 
 public class com_mysql_cj_jdbc_Driver extends Common implements SqlConversion {
+    // MySQL and MariaDB treat a backslash in a string literal as an escape
+    // character by default, so a value ending in one would otherwise end the
+    // literal early
+    private static String encode(String value) {
+        return StringUtils.encodeSql(value).replace("\\", "\\\\");
+    }
+
     public String getSqlValue(Object value) {
         // handle the null value
         if (null == value ||
@@ -29,13 +36,13 @@ public class com_mysql_cj_jdbc_Driver extends Common implements SqlConversion {
             if (((CharSequence) value).isEmpty()) {
                 return "''";
             } else {
-                return "'" + StringUtils.encodeSql(value.toString()) + "'";
+                return "'" + encode(value.toString()) + "'";
             }
         } else if (value instanceof Character) {
             if ((Character) value == 0) {
                 return SqlNull.NULL.toString();
             } else {
-                return "'" + StringUtils.encodeSql(value.toString()) + "'";
+                return "'" + encode(value.toString()) + "'";
             }
         }
         // handle the numbers
@@ -44,28 +51,28 @@ public class com_mysql_cj_jdbc_Driver extends Common implements SqlConversion {
         }
         // handle the time / date types
         else if (value instanceof Time) {
-            return "'" + StringUtils.encodeSql(value.toString()) + "'";
+            return "'" + encode(value.toString()) + "'";
         } else if (value instanceof Timestamp) {
             var dateformat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.0");
-            return "'" + StringUtils.encodeSql(dateformat.format(value)) + "'";
+            return "'" + encode(dateformat.format(value)) + "'";
         } else if (value instanceof java.sql.Date) {
-            return "'" + StringUtils.encodeSql(value.toString()) + "'";
+            return "'" + encode(value.toString()) + "'";
         } else if (value instanceof Date date) {
             var dateformat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.0");
-            return "'" + StringUtils.encodeSql(dateformat.format(Convert.toSqlTimestamp(date))) + "'";
+            return "'" + encode(dateformat.format(Convert.toSqlTimestamp(date))) + "'";
         } else if (value instanceof Calendar cal) {
             var dateformat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.0");
-            return "'" + StringUtils.encodeSql(dateformat.format(Convert.toSqlTimestamp(cal))) + "'";
+            return "'" + encode(dateformat.format(Convert.toSqlTimestamp(cal))) + "'";
         } else if (value instanceof Instant instant) {
             var dateformat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.0");
-            return "'" + StringUtils.encodeSql(dateformat.format(Convert.toSqlTimestamp(instant))) + "'";
+            return "'" + encode(dateformat.format(Convert.toSqlTimestamp(instant))) + "'";
         } else if (value instanceof LocalDateTime local) {
             var dateformat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.0");
-            return "'" + StringUtils.encodeSql(dateformat.format(Convert.toSqlTimestamp(local))) + "'";
+            return "'" + encode(dateformat.format(Convert.toSqlTimestamp(local))) + "'";
         } else if (value instanceof LocalDate local) {
-            return "'" + StringUtils.encodeSql(Convert.toSqlDate(local).toString()) + "'";
+            return "'" + encode(Convert.toSqlDate(local).toString()) + "'";
         } else if (value instanceof LocalTime local) {
-            return "'" + StringUtils.encodeSql(Convert.toSqlTime(local).toString()) + "'";
+            return "'" + encode(Convert.toSqlTime(local).toString()) + "'";
         }
         // make sure that the Boolean type is correctly caught
         else if (value instanceof Boolean) {
@@ -77,11 +84,11 @@ public class com_mysql_cj_jdbc_Driver extends Common implements SqlConversion {
         }
         // make sure that the object arrays are correctly caught
         else if (value instanceof Object[]) {
-            return SqlArrays.convertArray((Object[]) value);
+            return SqlArrays.convertArray((Object[]) value, com_mysql_cj_jdbc_Driver::encode);
         }
         // just return the other types through their toString() method
         else {
-            return "'" + StringUtils.encodeSql(value.toString()) + "'";
+            return "'" + encode(value.toString()) + "'";
         }
     }
 

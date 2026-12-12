@@ -104,6 +104,12 @@ jobs:
           java-version: ${{ matrix.java-version }}
           check-latest: true
 
+      - name: Cache bld dependencies
+        uses: actions/cache@v6
+        with:
+          path: lib
+          key: ${{ runner.os }}-bld-java${{ matrix.java-version }}-lib-${{ hashFiles('lib/bld/bld-wrapper.properties', 'src/bld/java/**') }}
+
       - name: Cache the bld distribution
         uses: actions/cache@v6
         with:
@@ -139,6 +145,12 @@ jobs:
           java-version: ${{ matrix.java-version }}
           check-latest: true
 
+      - name: Cache bld dependencies
+        uses: actions/cache@v6
+        with:
+          path: lib
+          key: ${{ runner.os }}-bld-java${{ matrix.java-version }}-lib-${{ hashFiles('lib/bld/bld-wrapper.properties', 'src/bld/java/**') }}
+
       - name: Cache the bld distribution
         uses: actions/cache@v6
         with:
@@ -173,6 +185,12 @@ jobs:
           distribution: "corretto"
           java-version: ${{ matrix.java-version }}
           check-latest: true
+
+      - name: Cache bld dependencies
+        uses: actions/cache@v6
+        with:
+          path: lib
+          key: ${{ runner.os }}-bld-java${{ matrix.java-version }}-lib-${{ hashFiles('lib/bld/bld-wrapper.properties', 'src/bld/java/**') }}
 
       - name: Cache the bld distribution
         uses: actions/cache@v6

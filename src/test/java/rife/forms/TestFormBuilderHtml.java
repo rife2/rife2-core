@@ -5389,4 +5389,30 @@ public class TestFormBuilderHtml {
             lastname
             """, template.getContent());
     }
+
+    @Test
+    void testANumberHasNoMaximumLengthOfText() {
+        var builder = new FormBuilderHtml();
+        var template = TemplateFactory.HTML.get("formbuilder_fields");
+
+        // its precision counts digits, which -999.99 has five of
+        builder.generateField(template, java.math.BigDecimal.class, new ConstrainedProperty("login").precision(5).scale(2), null, null);
+        var input = StringUtils.splitToArray(template.getContent(), "\n")[0];
+        assertTrue(input.startsWith("<input type=\"text\" name=\"login\""), input);
+        assertFalse(input.contains("maxlength"), input);
+        template.clear();
+
+        builder.generateField(template, int.class, new ConstrainedProperty("login").maxLength(3), null, null);
+        assertFalse(StringUtils.splitToArray(template.getContent(), "\n")[0].contains("maxlength"));
+        template.clear();
+
+        // a scale adds zeros that a typed 5 doesn't show
+        builder.generateField(template, java.math.BigDecimal.class, new ConstrainedProperty("login").minLength(3).scale(2), null, null);
+        assertFalse(StringUtils.splitToArray(template.getContent(), "\n")[0].contains("minlength"));
+        template.clear();
+
+        // while text keeps it
+        builder.generateField(template, String.class, new ConstrainedProperty("login").maxLength(20), null, null);
+        assertTrue(StringUtils.splitToArray(template.getContent(), "\n")[0].contains("maxlength=\"20\""));
+    }
 }

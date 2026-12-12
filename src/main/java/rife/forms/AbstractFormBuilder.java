@@ -336,8 +336,28 @@ public abstract class AbstractFormBuilder implements FormBuilder {
         return setValues;
     }
 
+    private static boolean isNumber(Class type) {
+        if (null == type) {
+            return false;
+        }
+        if (type.isPrimitive()) {
+            return type != boolean.class && type != char.class && type != void.class;
+        }
+        return Number.class.isAssignableFrom(type);
+    }
+
     protected void generateField(Template template, String templateFieldName, Class propertyType, String name, ConstrainedProperty property, String[] values, ArrayList<String> setValues, boolean replaceExistingValues) {
         var builder_template = getBuilderTemplateInstance();
+
+        // the length of a number is its precision, which counts its digits,
+        // while the length of a field counts the sign and the decimal point,
+        // and doesn't count the zeros that a scale adds
+        if (property != null && (property.getMaxLength() >= 0 || property.getMinLength() > 0) &&
+            isNumber(propertyType)) {
+            property = property.clone();
+            property.setMaxLength(-1);
+            property.setMinLength(0);
+        }
 
         generateFieldHidden(template, templateFieldName, name, property, values, builder_template, setValues, replaceExistingValues);
         generateFieldInput(template, templateFieldName, name, property, values, builder_template, setValues, replaceExistingValues);

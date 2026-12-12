@@ -46,22 +46,22 @@ import java.util.Map;
  * &lt;!--b form:input:attributes:firstname--&gt;style="border: 1px solid {{v color/}};"&lt;!--/b--&gt;
  * </pre>
  * <p>By default, the generation of the form fields only includes the field
- * itself. You can however customize this by specifying a block tag that has
- * the same name as the value tag that will be filled in with the generated
- * form field. This bock tag supports the following value tags:
- * {@code form:label}, {@code form:name}, {@code form:value} and
- * {@code form:field}. If one of these is present, it will be replaced
- * respectively with: the label of the form field, the name of the property,
- * the current value of the property, and the generated form fields.
- * For example:
+ * itself. For radio and checkbox fields with a list of values, you can however
+ * lay out each option by specifying a block tag that has the same name as the
+ * value tag that will be filled in with the generated form field. This block
+ * tag supports the following value tags: {@code form:label},
+ * {@code form:name}, {@code form:value} and {@code form:field}. If one of
+ * these is present, it will be replaced respectively with: the label of the
+ * option, the name of the property, the value of the option, and the
+ * generated form field of the option. For example:
  * <pre>
- * &lt;!--b form:input:firstname--&gt;
- * &lt;!--v form:name/--&gt;-&lt;!--v form:value/--&gt; : &lt;!--v form:field/--&gt;
- * &lt;!--/b-->
+ * &lt;!--v form:radio:colors/--&gt;
+ * &lt;!--b form:radio:colors--&gt;&lt;!--v form:field/--&gt; &lt;!--v form:label/--&gt;&lt;br&gt;&lt;!--/b--&gt;
  * </pre>
- * could be rendered like this with the HTML form builder:
+ * could be rendered like this with the HTML form builder, for a property
+ * that's constrained with {@code inList("red", "blue")}:
  * <pre>
- * firstname-John : &lt;input type="text" name="firstname" /&gt;
+ * &lt;input type="radio" name="colors" value="red" /&gt; red&lt;br&gt;&lt;input type="radio" name="colors" value="blue" /&gt; blue&lt;br&gt;
  * </pre>
  * <p>
  * Additional template values are available for collection field, please

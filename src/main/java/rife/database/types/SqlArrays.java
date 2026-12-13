@@ -24,7 +24,7 @@ public final class SqlArrays {
      * @param array   the array to convert
      * @param encoder encodes the text of an element for inside a string literal
      * @return the SQL representation of the array
-     * @since 1.11
+     * @since 1.11.0
      */
     public static String convertArray(Object[] array, UnaryOperator<String> encoder) {
         if (null == array) {

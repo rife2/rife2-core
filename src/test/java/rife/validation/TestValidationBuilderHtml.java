@@ -140,6 +140,23 @@ public class TestValidationBuilderHtml {
     }
 
     @Test
+    void testGenerateValidationErrorsSameMessage() {
+        // a block that says the same for any error leaves the errors out, so
+        // several errors still give one message
+        ValidationBuilderHtml builder = new ValidationBuilderHtml();
+
+        Template template = TemplateFactory.HTML.get("validationbuilder_errors_samemessage");
+
+        ConstrainedBeanImpl bean = new ConstrainedBeanImpl();
+        bean.validate();
+        bean.addValidationError(new ValidationError.WRONG_FORMAT("login"));
+        bean.addValidationError(new ValidationError.MANDATORY("password"));
+        bean.addValidationError(new ValidationError.INVALID("credentials"));
+        builder.generateValidationErrors(template, bean.getValidationErrors(), bean.getValidatedSubjects(), null);
+        assertEquals("Not right.|Not right.", template.getContent());
+    }
+
+    @Test
     void testGenerateValidationErrorsMessages() {
         ValidationBuilderHtml builder = new ValidationBuilderHtml();
 

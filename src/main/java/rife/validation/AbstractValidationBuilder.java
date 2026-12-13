@@ -335,17 +335,19 @@ public abstract class AbstractValidationBuilder implements ValidationBuilder {
 
         // Now that all the values have been constructed, go over
         // the corresponding blocks to format the content.
+        // A block can leave the errors out, to say the same for any of them.
+        var has_errors_value = template.hasValueId(ID_ERRORS);
         if (values_construction != null) {
             for (var property_value_id : values_construction.entrySet()) {
                 if (values_block_mapping != null &&
                     values_block_mapping.containsKey(property_value_id.getKey())) {
-                    template.setValue(ID_ERRORS, property_value_id.getValue());
+                    if (has_errors_value) template.setValue(ID_ERRORS, property_value_id.getValue());
                     template.setBlock(property_value_id.getKey(), values_block_mapping.get(property_value_id.getKey()));
-                    template.removeValue(ID_ERRORS);
+                    if (has_errors_value) template.removeValue(ID_ERRORS);
                 } else if (has_wildcard_errors_block) {
-                    template.setValue(ID_ERRORS, property_value_id.getValue());
+                    if (has_errors_value) template.setValue(ID_ERRORS, property_value_id.getValue());
                     template.setBlock(property_value_id.getKey(), ID_ERRORS_WILDCARD);
-                    template.removeValue(ID_ERRORS);
+                    if (has_errors_value) template.removeValue(ID_ERRORS);
                 } else {
                     template.setValue(property_value_id.getKey(), property_value_id.getValue());
                 }
@@ -358,13 +360,13 @@ public abstract class AbstractValidationBuilder implements ValidationBuilder {
         if (fallback_errors_construction != null &&
             !fallback_errors_construction.isEmpty()) {
             if (has_fallback_errors_block) {
-                template.setValue(ID_ERRORS, fallback_errors_construction);
+                if (has_errors_value) template.setValue(ID_ERRORS, fallback_errors_construction);
                 template.setBlock(ID_ERRORS_WILDCARD, ID_ERRORS_FALLBACK);
-                template.removeValue(ID_ERRORS);
+                if (has_errors_value) template.removeValue(ID_ERRORS);
             } else if (has_wildcard_errors_block) {
-                template.setValue(ID_ERRORS, fallback_errors_construction);
+                if (has_errors_value) template.setValue(ID_ERRORS, fallback_errors_construction);
                 template.setBlock(ID_ERRORS_WILDCARD, ID_ERRORS_WILDCARD);
-                template.removeValue(ID_ERRORS);
+                if (has_errors_value) template.removeValue(ID_ERRORS);
             } else {
                 template.setValue(ID_ERRORS_WILDCARD, fallback_errors_construction);
             }

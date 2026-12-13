@@ -6,9 +6,14 @@ package rife.tools;
 
 import rife.datastructures.EnumClass;
 
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.security.spec.InvalidKeySpecException;
+import java.util.Base64;
 
 import static rife.tools.StringUtils.*;
 
@@ -28,6 +33,19 @@ public abstract class StringEncryptor extends EnumClass<String> {
     private static final String IDENTIFIER_WHIRLPOOLHEX = IDENTIFIER_WHIRLPOOL + IDENTIFIER_HEX_SUFFIX;
     private static final String IDENTIFIER_WHIRLPOOLHLO = IDENTIFIER_WHIRLPOOL + IDENTIFIER_HLO_SUFFIX;
     private static final String IDENTIFIER_DRUPAL = "$S$";
+    private static final String IDENTIFIER_PBKDF2 = "PBKDF2";
+
+    /**
+     * The number of iterations that {@link #PBKDF2} uses for a new value,
+     * which is what OWASP recommends for PBKDF2 with HMAC-SHA256.
+     *
+     * @since 1.11.0
+     */
+    public static final int PBKDF2_ITERATIONS = 600_000;
+    private static final int PBKDF2_MAX_ITERATIONS = 10_000_000;
+    private static final int PBKDF2_SALT_BYTES = 16;
+    private static final int PBKDF2_HASH_BITS = 256;
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final String PREFIX_SEPARATOR_SUFFIX = ":";
 
@@ -39,6 +57,54 @@ public abstract class StringEncryptor extends EnumClass<String> {
                 return null;
             }
             return hashed.substring(prefix().length());
+        }
+    };
+    /**
+     * Hashes a value with PBKDF2 and HMAC-SHA256, with a random salt for
+     * every value. This is the encryptor to use for passwords.
+     * <p>The iteration count and the salt are stored with the hash, as
+     * {@code PBKDF2:iterations:salt:hash}, so a value can be checked with
+     * {@link #matches(String, String)}, and values that were stored with
+     * another iteration count keep matching. A value made elsewhere has to
+     * write the iteration count as a plain number and the salt and the hash
+     * as padded Base64, the way this encryptor writes them, to match.
+     *
+     * @since 1.11.0
+     */
+    public static final StringEncryptor PBKDF2 = new StringEncryptor(IDENTIFIER_PBKDF2, PREFIX_SEPARATOR_SUFFIX, true) {
+        public String performEncryption(String value, String encryptedValue)
+        throws NoSuchAlgorithmException {
+            int iterations;
+            byte[] salt;
+            if (null == encryptedValue) {
+                iterations = PBKDF2_ITERATIONS;
+                salt = new byte[PBKDF2_SALT_BYTES];
+                RANDOM.nextBytes(salt);
+            } else {
+                // a stored value that can't be read doesn't match anything
+                var parts = encryptedValue.substring(Math.min(prefix().length(), encryptedValue.length())).split(PREFIX_SEPARATOR_SUFFIX, -1);
+                if (!encryptedValue.startsWith(prefix()) || parts.length != 3) {
+                    return null;
+                }
+                try {
+                    iterations = Integer.parseInt(parts[0]);
+                    salt = Base64.getDecoder().decode(parts[1]);
+                } catch (IllegalArgumentException e) {
+                    return null;
+                }
+                if (iterations < 1 || iterations > PBKDF2_MAX_ITERATIONS || 0 == salt.length) {
+                    return null;
+                }
+            }
+
+            try {
+                var spec = new PBEKeySpec(value.toCharArray(), salt, iterations, PBKDF2_HASH_BITS);
+                var hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+                spec.clearPassword();
+                return iterations + PREFIX_SEPARATOR_SUFFIX + encodeBase64(salt) + PREFIX_SEPARATOR_SUFFIX + encodeBase64(hash);
+            } catch (InvalidKeySpecException e) {
+                throw new IllegalStateException(e);
+            }
         }
     };
     public static final StringEncryptor SHA = new StringEncryptor(IDENTIFIER_SHA, PREFIX_SEPARATOR_SUFFIX) {
@@ -208,7 +274,11 @@ public abstract class StringEncryptor extends EnumClass<String> {
         if (null == checkedValue) throw new IllegalArgumentException("checkedValue can't be null");
         if (null == encryptedValue) throw new IllegalArgumentException("encryptedValue can't be null");
 
-        return encryptedValue.equals(adaptiveEncrypt(checkedValue, encryptedValue));
+        var encrypted = adaptiveEncrypt(checkedValue, encryptedValue);
+        // compared in constant time, so that the time it takes doesn't tell
+        // how much of a hash was guessed right
+        return encrypted != null &&
+               MessageDigest.isEqual(encryptedValue.getBytes(StandardCharsets.UTF_8), encrypted.getBytes(StandardCharsets.UTF_8));
     }
 
     public static String adaptiveEncrypt(String clearValue, String encryptedValue)

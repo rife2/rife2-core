@@ -317,6 +317,37 @@ public class TestStringEncryptor {
     }
 
     @Test
+    void testEncryptPBKDF2()
+    throws NoSuchAlgorithmException {
+        // a new value uses the full iteration count and a random salt
+        var encrypted = StringEncryptor.autoEncrypt("PBKDF2:secret");
+        var parts = encrypted.split(":");
+        assertEquals(4, parts.length, encrypted);
+        assertEquals("PBKDF2", parts[0]);
+        assertEquals(String.valueOf(StringEncryptor.PBKDF2_ITERATIONS), parts[1]);
+        assertEquals(16, java.util.Base64.getDecoder().decode(parts[2]).length);
+        assertEquals(32, java.util.Base64.getDecoder().decode(parts[3]).length);
+
+        // stored values are checked with their own iteration count and
+        // salt, which a few iterations keep quick to test
+        var salt = "c2FsdHNhbHRzYWx0c2FsdA==";
+        var stored = StringEncryptor.PBKDF2.encrypt("secret", "PBKDF2:1000:" + salt + ":");
+        assertTrue(stored.startsWith("PBKDF2:1000:" + salt + ":"), stored);
+        assertEquals(stored, StringEncryptor.PBKDF2.encrypt("secret", stored));
+        assertTrue(StringEncryptor.matches("secret", stored));
+        assertFalse(StringEncryptor.matches("Secret", stored));
+        assertFalse(StringEncryptor.matches("secret", stored.replace(":1000:", ":1001:")));
+        assertNotEquals(stored, StringEncryptor.PBKDF2.encrypt("secret", "PBKDF2:1000:b3RoZXJzYWx0b3RoZXJzYQ==:"));
+
+        // a stored value that can't be read matches nothing
+        for (var unreadable : new String[]{"PBKDF2:", "PBKDF2:1000", "PBKDF2:x:" + salt + ":h", "PBKDF2:0:" + salt + ":h",
+                                           "PBKDF2:10000001:" + salt + ":h", "PBKDF2:1000::h", "PBKDF2:1000:!!:h", "PBKDF2:1000:" + salt + ":h:x"}) {
+            assertNull(StringEncryptor.PBKDF2.encrypt("secret", unreadable), unreadable);
+            assertFalse(StringEncryptor.matches("secret", unreadable), unreadable);
+        }
+    }
+
+    @Test
     void testObfuscateNonAscii()
     throws Exception {
         var value = "caf\u00e9 \u2615";

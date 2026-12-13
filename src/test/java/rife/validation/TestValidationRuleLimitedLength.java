@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -216,10 +217,13 @@ public class TestValidationRuleLimitedLength {
         var bean = new Priced();
         var constraint = bean.getConstrainedProperty("price");
         var rule = new ValidationRuleLimitedLength("price", constraint.getMinLength(), constraint.getMaxLength());
-        for (var refused : new String[]{"1E999999999", "1E3000000", "-1E10000000", "1E+2147483647", "1000E+2147483647", "10E+2147483648"}) {
+        for (var refused : new String[]{"1E999999999", "1E3000000", "-1E10000000", "1E+2147483647", "1000E+2147483647"}) {
             bean.setPrice(new BigDecimal(refused));
             assertFalse(rule.setBean(bean).validate(), refused);
         }
+        // 10E+2147483648, built from its parts since Java 17 can't parse an exponent past the range of an int
+        bean.setPrice(new BigDecimal(BigInteger.TEN, Integer.MIN_VALUE));
+        assertFalse(rule.setBean(bean).validate());
         // what rounds to zero at the scale of the column fits
         bean.setPrice(new BigDecimal("1E-999999999"));
         assertTrue(rule.setBean(bean).validate());

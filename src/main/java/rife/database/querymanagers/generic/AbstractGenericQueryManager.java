@@ -350,6 +350,11 @@ public abstract class AbstractGenericQueryManager<BeanType> extends DbQueryManag
                 }
             }
 
+            // an empty list of identifiers isn't valid SQL on most databases
+            if (identifiers.isEmpty()) {
+                return;
+            }
+
             // check if the many-to-one associations exist
             var count_query = element_manager.getCountQuery()
                 .where(element_manager.getIdentifierColumn() + " IN (" + StringUtils.join(identifiers, ",") + ")");

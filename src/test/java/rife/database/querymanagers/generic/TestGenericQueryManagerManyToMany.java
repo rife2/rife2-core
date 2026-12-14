@@ -395,4 +395,30 @@ public class TestGenericQueryManagerManyToMany {
             tearDown();
         }
     }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testValidationContextEmptyCollections(Datasource datasource) {
+        setup(datasource);
+        try {
+            var bean = new MMFirstBean();
+            bean.setFirstString("This is my test string");
+            bean.setSecondBeans(new ArrayList<>());
+            assertTrue(bean.validate(firstManager_), bean.getValidationErrors().toString());
+
+            // an element that isn't stored yet has no identifier to look for
+            var unsaved = new MMSecondBean();
+            unsaved.setSecondString("MMSecondBeanA");
+            bean.setSecondBeans(new ArrayList<>(java.util.List.of(unsaved)));
+            bean.resetValidation();
+            assertTrue(bean.validate(firstManager_), bean.getValidationErrors().toString());
+
+            var bean2 = new MMSecondBean();
+            bean2.setSecondString("This is my test string");
+            bean2.setFirstBeans(new ArrayList<>());
+            assertTrue(bean2.validate(secondManager_), bean2.getValidationErrors().toString());
+        } finally {
+            tearDown();
+        }
+    }
 }

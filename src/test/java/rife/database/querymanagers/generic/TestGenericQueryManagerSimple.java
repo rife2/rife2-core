@@ -220,6 +220,29 @@ public class TestGenericQueryManagerSimple {
 
     @ParameterizedTest
     @ArgumentsSource(TestDatasources.class)
+    void testABeanWhoseRowWasDeletedIsOnlyStoredAgainBySave(Datasource datasource) {
+        var manager = setup(datasource);
+        try {
+            var bean = new SimpleBean();
+            bean.setTestString("first");
+            var id = manager.save(bean);
+            assertTrue(manager.delete(id));
+
+            bean.setTestString("updated");
+            assertEquals(-1, manager.update(bean));
+            assertEquals(0, manager.count());
+
+            var new_id = manager.save(bean);
+            assertNotEquals(id, new_id);
+            assertNull(manager.restore(id));
+            assertEquals("updated", manager.restore(new_id).getTestString());
+        } finally {
+            tearDown(manager);
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
     void testDelete(Datasource datasource) {
         var manager = setup(datasource);
         try {

@@ -107,8 +107,11 @@ public class UploadedFile implements Cloneable, AutoCloseable {
     /**
      * Retrieves the temporary file on the server that was created for the
      * upload.
+     * <p>There's no file when the upload exceeded the size limit, check
+     * {@link #wasSizeExceeded()} first.
      *
-     * @return the temporary uploaded file
+     * @return the temporary uploaded file; or
+     * <p>{@code null} if the upload exceeded the size limit
      * @since 1.0
      */
     public File getFile() {
@@ -117,8 +120,7 @@ public class UploadedFile implements Cloneable, AutoCloseable {
 
     /**
      * Indicates whether the uploaded file exceeded the file {@link
-     * RifeConfig.EngineConfig#getFileUploadSizeLimit()}  upload
-     * size limit}.
+     * RifeConfig.EngineConfig#getFileUploadSizeLimit() upload size limit}.
      * <p>If the limit was exceeded, the temporary file will be
      * {@code null} and deleted from the server.
      *

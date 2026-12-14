@@ -137,6 +137,10 @@ public interface GenericQueryManager<BeanType> extends ValidationContext {
      * updated first, if this fails (or the identifier is -1) the bean is
      * assumed to be a new bean and a new sequential identifier is generated
      * by the database.
+     * <p>So a bean whose row was deleted in the meantime is stored again as
+     * a new row, use {@link #update(Object bean)} when that row has to exist.
+     * <p>The bean's constraints aren't checked here, validate a bean that
+     * comes from outside before saving it.
      *
      * @param bean the bean to be saved
      * @return the identifier assigned to the new/updated bean
@@ -170,9 +174,14 @@ public interface GenericQueryManager<BeanType> extends ValidationContext {
      * it can detect whether to insert or update the bean in that database,
      * leading to safer, simpler code. Bean restrictions mirror {@link
      * #save(Object bean)}.
+     * <p>Unlike {@code save}, an update never inserts: when no row has the
+     * bean's identifier, for instance because it was deleted in the meantime,
+     * the bean isn't stored and {@code -1} is returned.
      *
      * @param bean the bean to be updated
-     * @return the identifier assigned to the new bean
+     * @return the identifier of the updated bean; or
+     * <p>{@code -1} if no row has its identifier, or a callback cancelled
+     * the update
      * @see #save(Object bean)
      * @since 1.0
      */

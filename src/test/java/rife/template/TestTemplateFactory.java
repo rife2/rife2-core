@@ -1606,6 +1606,9 @@ public class TestTemplateFactory {
     }
 
     @Test
+    // Windows can refuse to replace a file that's being read, and readers
+    // can't open it while it's replaced
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
     void testAGeneratedTemplateClassIsNeverReadHalfWritten()
     throws Exception {
         var directory = java.nio.file.Files.createTempDirectory("templategeneration").toFile();
@@ -1676,6 +1679,7 @@ public class TestTemplateFactory {
             var manager = new DbQueryManager(datasource);
             var holding = new java.util.concurrent.CountDownLatch(2);
             var errors = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+            var unseen = new java.util.concurrent.ConcurrentLinkedQueue<String>();
             var reader = new Thread(() -> {
                 try {
                     holding.await();
@@ -1694,6 +1698,13 @@ public class TestTemplateFactory {
                             while (reader.getState() != Thread.State.TIMED_WAITING && System.currentTimeMillis() < deadline) {
                                 Thread.onSpinWait();
                             }
+                            if (reader.getState() != Thread.State.TIMED_WAITING) {
+                                var trace = new StringBuilder(reader.getState().toString());
+                                for (var element : reader.getStackTrace()) {
+                                    trace.append("\n\tat ").append(element);
+                                }
+                                unseen.add(trace.toString());
+                            }
                             factory.get(name);
                         });
                     } catch (Throwable e) {
@@ -1710,7 +1721,7 @@ public class TestTemplateFactory {
             }
 
             assertTrue(errors.isEmpty(), errors.toString());
-            assertTrue(System.currentTimeMillis() - start < 2000, "the threads waited for each other until the pool's time limit");
+            assertTrue(System.currentTimeMillis() - start < 2000, "the threads waited for each other until the pool's time limit, the reader was " + unseen);
         } finally {
             resources.remove();
             datasource.cleanup();

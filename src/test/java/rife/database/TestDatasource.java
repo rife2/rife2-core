@@ -256,25 +256,7 @@ public class TestDatasource {
     @DatasourceEnabledIf(TestDatasourceIdentifier.PGSQL)
     void testConnectionPreservation() {
         var datasource = TestDatasources.PGSQL;
-        try {
-            DbConnection connection1;
-            DbConnection connection2;
-
-            connection1 = datasource.getConnection();
-            connection2 = datasource.getConnection();
-            assertNotSame(connection1, connection2);
-            connection1.close();
-            connection2.close();
-
-            connection1 = datasource.getConnection();
-            connection1.beginTransaction();
-            connection2 = datasource.getConnection();
-            assertSame(connection1, connection2);
-            connection1.rollback();
-            connection1.close();
-        } catch (DatabaseException e) {
-            fail(ExceptionUtils.getExceptionStackTrace(e));
-        }
+        assertConnectionPreservation(datasource);
     }
 
     @DatasourceEnabledIf(TestDatasourceIdentifier.PGSQL)
@@ -288,25 +270,7 @@ public class TestDatasource {
         pgdatasource.setPassword("password");
         var datasource = new Datasource(pgdatasource, declared_datasource.getDriver(), "unittests", "password", 5);
 
-        try {
-            DbConnection connection1;
-            DbConnection connection2;
-
-            connection1 = datasource.getConnection();
-            connection2 = datasource.getConnection();
-            assertNotSame(connection1, connection2);
-            connection1.close();
-            connection2.close();
-
-            connection1 = datasource.getConnection();
-            connection1.beginTransaction();
-            connection2 = datasource.getConnection();
-            assertSame(connection1, connection2);
-            connection1.rollback();
-            connection1.close();
-        } catch (DatabaseException e) {
-            fail(ExceptionUtils.getExceptionStackTrace(e));
-        }
+        assertConnectionPreservation(datasource);
     }
 
     @DatasourceEnabledIf(TestDatasourceIdentifier.PGSQL)
@@ -319,23 +283,32 @@ public class TestDatasource {
         pgdatasource.setPassword("password");
         var datasource = new Datasource(pgdatasource, 5);
 
+        assertConnectionPreservation(datasource);
+    }
+
+    // connections open as they're needed, so the one of a transaction is the
+    // only way to tell a preserved connection from a merely free one
+    private static void assertConnectionPreservation(Datasource datasource) {
         try {
-            DbConnection connection1;
-            DbConnection connection2;
-
-            connection1 = datasource.getConnection();
-            connection2 = datasource.getConnection();
-            assertNotSame(connection1, connection2);
-            connection1.close();
-            connection2.close();
-
-            connection1 = datasource.getConnection();
+            var connection1 = datasource.getConnection();
             connection1.beginTransaction();
-            connection2 = datasource.getConnection();
-            assertSame(connection1, connection2);
-            connection1.rollback();
-            connection1.close();
-        } catch (DatabaseException e) {
+            try {
+                var other = new DbConnection[1];
+                var thread = new Thread(() -> {
+                    other[0] = datasource.getConnection();
+                    other[0].close();
+                });
+                thread.start();
+                thread.join();
+                assertNotNull(other[0]);
+                assertNotSame(connection1, other[0]);
+
+                assertSame(connection1, datasource.getConnection());
+            } finally {
+                connection1.rollback();
+                connection1.close();
+            }
+        } catch (DatabaseException | InterruptedException e) {
             fail(ExceptionUtils.getExceptionStackTrace(e));
         }
     }

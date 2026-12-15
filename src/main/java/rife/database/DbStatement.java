@@ -1383,11 +1383,7 @@ public class DbStatement implements Cloneable, AutoCloseable {
             }
         }
 
-        // a driver can close its connection after an error, like Derby
-        // when a thread that waits for a lock is interrupted
-        if (!connection_.isCleanedUp() && connection_.isClosed()) {
-            connection_.handleException();
-        }
+        connection_.replaceWhenClosedByDriver();
     }
 
     /**

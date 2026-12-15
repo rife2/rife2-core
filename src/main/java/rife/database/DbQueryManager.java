@@ -2038,6 +2038,13 @@ public class DbQueryManager implements Cloneable {
                 }
 
                 return result;
+            } catch (RuntimeException | Error e) {
+                // a failed fetch doesn't go through the statement's handling,
+                // and in a transaction its rollback takes care of the connection
+                if (!connection.isTransactionValidForThread()) {
+                    connection.replaceWhenClosedByDriver();
+                }
+                throw e;
             } finally {
                 defensiveClose(statement);
             }
@@ -2253,6 +2260,13 @@ public class DbQueryManager implements Cloneable {
                 }
 
                 return result;
+            } catch (RuntimeException | Error e) {
+                // a failed fetch doesn't go through the statement's handling,
+                // and in a transaction its rollback takes care of the connection
+                if (!connection.isTransactionValidForThread()) {
+                    connection.replaceWhenClosedByDriver();
+                }
+                throw e;
             } finally {
                 defensiveClose(statement);
             }

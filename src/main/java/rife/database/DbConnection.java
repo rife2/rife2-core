@@ -1069,6 +1069,20 @@ public class DbConnection implements AutoCloseable {
 
     private static final int VALIDITY_TIMEOUT = 5;
 
+    // a driver can close its connection after an error, like Derby when a
+    // thread that waits for a lock is interrupted, the error that the caller
+    // gets stays the one that the statement had
+    void replaceWhenClosedByDriver() {
+        try {
+            if (!isCleanedUp() && isClosed()) {
+                handleException();
+            }
+        } catch (DatabaseException ignored) {
+            // a connection that can't tell whether it's closed, or whose
+            // cleanup failed, is cleaned up all the same
+        }
+    }
+
     // waits under the lock that's notified when this connection is freed,
     // for as long as the datasource lets a thread wait for a connection
     void awaitFor(java.util.function.BooleanSupplier condition)

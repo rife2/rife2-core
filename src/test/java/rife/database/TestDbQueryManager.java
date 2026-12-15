@@ -5875,41 +5875,61 @@ public class TestDbQueryManager {
     @Test
     void testAConnectionThatTheDriverClosedAfterAnErrorIsReplaced()
     throws Exception {
-        var url = "jdbc:derby:memory:closedbydriver;create=true";
+        assertAConnectionClosedByTheDriverIsReplaced("closedupdate", rife.database.exceptions.ExecutionErrorException.class, (manager, table) ->
+            manager.executeUpdate("UPDATE " + table + " SET v = 2 WHERE id = 1"));
+    }
+
+    // the scheduler's thread polls this way, and Derby waits for the lock
+    // of a row while the results are read
+    @Test
+    void testAConnectionThatTheDriverClosedWhileRowsWereFetchedIsReplaced()
+    throws Exception {
+        assertAConnectionClosedByTheDriverIsReplaced("closedfetchall", rife.database.exceptions.RowProcessorErrorException.class, (manager, table) ->
+            manager.executeFetchAll(new Select(manager.getDatasource()).from(table).where("id", "=", 1), resultSet -> {
+            }));
+        assertAConnectionClosedByTheDriverIsReplaced("closedfetchfirst", rife.database.exceptions.RowProcessorErrorException.class, (manager, table) ->
+            manager.executeFetchFirst(new Select(manager.getDatasource()).from(table).where("id", "=", 1), resultSet -> {
+            }));
+    }
+
+    // the type of the failure shows where Derby waited, while executing or while reading rows
+    private static void assertAConnectionClosedByTheDriverIsReplaced(String table, Class<? extends DatabaseException> failure, java.util.function.BiConsumer<DbQueryManager, String> waiting)
+    throws Exception {
+        var url = "jdbc:derby:memory:" + table + ";create=true";
         var datasource = new Datasource("org.apache.derby.jdbc.EmbeddedDriver", url, "", "", 1);
-        var manager = new DbQueryManager(datasource);
-        manager.executeUpdate("CREATE TABLE closedbydriver (id INT PRIMARY KEY, v INT)");
-        manager.executeUpdate("INSERT INTO closedbydriver VALUES (1, 0)");
-        // the lock is held outside the pool, so its only connection is the one that waits
-        try (var holder = java.sql.DriverManager.getConnection(url)) {
-            holder.setAutoCommit(false);
-            try (var statement = holder.createStatement()) {
-                statement.executeUpdate("UPDATE closedbydriver SET v = 1 WHERE id = 1");
-            }
-            var error = new Throwable[1];
-            var waiter = new Thread(() -> {
-                try {
-                    manager.executeUpdate("UPDATE closedbydriver SET v = 2 WHERE id = 1");
-                } catch (Throwable e) {
-                    error[0] = e;
-                }
-            });
-            waiter.start();
-            for (var i = 0; i < 500 && waiter.getState() != Thread.State.TIMED_WAITING && waiter.getState() != Thread.State.WAITING; i++) {
-                Thread.sleep(10);
-            }
-            // Derby closes the connection of a thread that's interrupted while it waits for a lock
-            waiter.interrupt();
-            waiter.join(10_000);
-            assertInstanceOf(DatabaseException.class, error[0]);
-            holder.rollback();
-        }
         try {
-            assertEquals(0, manager.executeGetFirstInt(new Select(datasource).from("closedbydriver").field("v").where("id", "=", 1)));
+            var manager = new DbQueryManager(datasource);
+            manager.executeUpdate("CREATE TABLE " + table + " (id INT PRIMARY KEY, v INT)");
+            manager.executeUpdate("INSERT INTO " + table + " VALUES (1, 0)");
+            // the lock is held outside the pool, so its only connection is the one that waits
+            try (var holder = java.sql.DriverManager.getConnection(url)) {
+                holder.setAutoCommit(false);
+                try (var statement = holder.createStatement()) {
+                    statement.executeUpdate("UPDATE " + table + " SET v = 1 WHERE id = 1");
+                }
+                var error = new Throwable[1];
+                var waiter = new Thread(() -> {
+                    try {
+                        waiting.accept(manager, table);
+                    } catch (Throwable e) {
+                        error[0] = e;
+                    }
+                });
+                waiter.start();
+                for (var i = 0; i < 500 && waiter.getState() != Thread.State.TIMED_WAITING && waiter.getState() != Thread.State.WAITING; i++) {
+                    Thread.sleep(10);
+                }
+                // Derby closes the connection of a thread that's interrupted while it waits for a lock
+                waiter.interrupt();
+                waiter.join(10_000);
+                assertInstanceOf(failure, error[0]);
+                holder.rollback();
+            }
+            assertEquals(0, manager.executeGetFirstInt(new Select(datasource).from(table).field("v").where("id", "=", 1)));
         } finally {
             datasource.cleanup();
             try {
-                java.sql.DriverManager.getConnection("jdbc:derby:memory:closedbydriver;drop=true");
+                java.sql.DriverManager.getConnection("jdbc:derby:memory:" + table + ";drop=true");
             } catch (java.sql.SQLException ignored) {
                 // Derby reports a dropped database with an exception
             }

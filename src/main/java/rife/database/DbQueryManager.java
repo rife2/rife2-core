@@ -67,6 +67,24 @@ import java.util.logging.Logger;
  * result set, it's easy to iterate over the rows of a result set with the
  * {@link #fetch(ResultSet, RowProcessor) fetch} or {@link
  * #fetchAll(ResultSet, RowProcessor) fetchAll} methods.
+ * <p>With a pooled {@code Datasource}, the worry-free methods keep their
+ * connection to the current thread until they're done, so no other thread
+ * can use it in the meantime. That includes the time that a row processor,
+ * a result set handler or a stream user takes, so one that's slow keeps a
+ * connection of the pool for as long. What such a callback does with this
+ * {@code DbQueryManager} or another one of the same {@code Datasource} runs
+ * on that same connection, transactions included. On Apache Derby, a
+ * statement that fails there or a transaction that's rolled back there also
+ * closes the result set that's being read, so reading its next row
+ * fails.
+ * <p>When every connection of the pool is in use, the other threads wait
+ * for one, for as long as {@link Datasource#setPoolWaitTimeout(long)}
+ * allows. A callback therefore doesn't wait for work of another thread that
+ * needs a connection of the same pool, like a task that it hands to an
+ * executor, and doesn't take a lock that a thread can hold while it waits
+ * for a connection. With two datasources, the callbacks of every thread use
+ * them in the same order. Otherwise the threads can wait for each other
+ * until the time is up.
  *
  * @author Geert Bevin (gbevin[remove] at uwyn dot com)
  * @see rife.database.DbPreparedStatement
@@ -117,7 +135,8 @@ public class DbQueryManager implements Cloneable {
     throws DatabaseException {
         if (null == sql) throw new IllegalArgumentException("sql can't be null.");
 
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = connection.createStatement();
             try {
                 return statement.executeUpdate(sql);
@@ -152,7 +171,8 @@ public class DbQueryManager implements Cloneable {
     throws DatabaseException {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = connection.createStatement();
             try {
                 return statement.executeUpdate(query);
@@ -229,7 +249,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 if (null == full_handler) {
@@ -312,7 +333,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 var result = executeHasResultRows(statement, full_handler);
@@ -398,7 +420,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -481,7 +504,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -564,7 +588,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -647,7 +672,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -728,7 +754,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -811,7 +838,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -894,7 +922,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -977,7 +1006,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1060,7 +1090,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1143,7 +1174,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1230,7 +1262,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1313,7 +1346,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1400,7 +1434,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1483,7 +1518,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1570,7 +1606,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -1666,7 +1703,8 @@ public class DbQueryManager implements Cloneable {
         if (null == user) throw new IllegalArgumentException("user can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             InputStream stream = null;
             try {
@@ -1762,7 +1800,8 @@ public class DbQueryManager implements Cloneable {
         if (null == user) throw new IllegalArgumentException("user can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             Reader reader = null;
             try {
@@ -1858,7 +1897,8 @@ public class DbQueryManager implements Cloneable {
         if (null == user) throw new IllegalArgumentException("user can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             InputStream stream = null;
             try {
@@ -1976,7 +2016,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 statement.setFetchSize(1);
@@ -2192,7 +2233,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 executeQuery(statement, full_handler);
@@ -2372,7 +2414,8 @@ public class DbQueryManager implements Cloneable {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
         var full_handler = ensureFullPreparedStatementHandler(handler);
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, full_handler, connection);
             try {
                 executeQuery(statement, full_handler);
@@ -2437,7 +2480,8 @@ public class DbQueryManager implements Cloneable {
     throws DatabaseException {
         if (null == query) throw new IllegalArgumentException("query can't be null.");
 
-        try (var connection = getConnection()) {
+        try (var lent = lendConnection()) {
+            var connection = lent.connection();
             var statement = getPreparedStatement(query, handler, connection);
             try {
                 executeQuery(statement, null);
@@ -2583,18 +2627,9 @@ public class DbQueryManager implements Cloneable {
         var owns_connection = false;
         DbConnection connection = null;
         try {
-            Begun begun;
-            // a transaction that's nested in one of this thread already has
-            // its connection, and mustn't wait for the datasource, which
-            // another thread can hold while it waits for that connection
-            if (datasource_.isPooled() &&
-                datasource_.getPool().hasThreadConnection(Thread.currentThread())) {
-                begun = begin(full_user);
-            } else {
-                synchronized (datasource_) {
-                    begun = begin(full_user);
-                }
-            }
+            // the pool hands out each connection to one thread at a time, so
+            // transactions don't need to start one after the other
+            var begun = begin(full_user);
             connection = begun.connection();
             started_transaction = begun.started();
             owns_connection = begun.owns();
@@ -2639,10 +2674,11 @@ public class DbQueryManager implements Cloneable {
                 releaseTransactionConnection(connection, e);
             }
             throw e;
-        } catch (Error e) {
+        } catch (Throwable e) {
             // the control flow signals extend Error to stay lightweight,
             // so an error is completed exactly like a runtime exception
-            // rather than being taken for a failure by its type
+            // rather than being taken for a failure by its type; this also
+            // covers a checked exception thrown without being declared
             if (started_transaction &&
                 connection != null) {
                 completeAfterThrowable(e, connection);
@@ -2657,7 +2693,47 @@ public class DbQueryManager implements Cloneable {
     }
 
     private Begun begin(DbTransactionUser user) {
+        // a connection that no thread holds yet is claimed before anything is
+        // asked of it, so that it can't be lent to another thread while the
+        // transaction is being set up on it
+        var pool = datasource_.getPool();
+        if (datasource_.isPooled() &&
+            !pool.hasThreadConnection(Thread.currentThread())) {
+            var connection = pool.reserveConnection(datasource_);
+            Begun begun;
+            try {
+                begun = begin(user, connection);
+            } catch (RuntimeException | Error e) {
+                try {
+                    pool.releaseConnection(connection);
+                } catch (RuntimeException | Error release) {
+                    e.addSuppressed(release);
+                }
+                throw e;
+            }
+            if (begun.started()) {
+                connection.unreserve();
+            } else {
+                pool.releaseConnection(connection);
+            }
+            return begun;
+        }
         var connection = datasource_.getConnection();
+        try {
+            return begin(user, connection);
+        } catch (RuntimeException | Error e) {
+            // without a pool, nothing else closes a connection that still
+            // works, and this does nothing for one that is kept elsewhere
+            try {
+                connection.close();
+            } catch (RuntimeException | Error close) {
+                e.addSuppressed(close);
+            }
+            throw e;
+        }
+    }
+
+    private Begun begin(DbTransactionUser user, DbConnection connection) {
         var previous_isolation = -1;
         var isolation = user.getTransactionIsolation();
         // a nested transaction executes inside the one that is
@@ -2741,8 +2817,7 @@ public class DbQueryManager implements Cloneable {
         try {
             connection.setTransactionIsolation(isolation);
         } catch (DatabaseException e) {
-            // the connection has been cleaned up and
-            // will not return to the pool as-is
+            // a connection that no longer works has been cleaned up
         }
     }
 
@@ -2782,6 +2857,10 @@ public class DbQueryManager implements Cloneable {
      * exactly as the wrapped {@link DbStatement#executeQuery(ReadQuery)} method.
      * <p>Note that the statement will not be automatically closed since using
      * this method implies that you still have to work with the result set.
+     * <p>The connection of the statement isn't kept for the calling thread,
+     * so another thread can be lent it while the result set is read. Read it
+     * inside {@link #reserveConnection(DbConnectionUser)} to keep the
+     * connection to this thread until then.
      *
      * @param query the query builder instance that should be executed
      * @return the statement that has been executed
@@ -2952,6 +3031,32 @@ public class DbQueryManager implements Cloneable {
     public DbConnection getConnection()
     throws DatabaseException {
         return datasource_.getConnection();
+    }
+
+    // the connection of an operation that this manager closes itself isn't
+    // handed to another thread until it's closed, since a driver can't have a
+    // transaction begin on a connection that a statement is still using
+    private record Lent(DbConnection connection, boolean reserved)
+    implements AutoCloseable {
+        @Override
+        public void close()
+        throws DatabaseException {
+            if (reserved) {
+                connection.getDatasource().getPool().releaseConnection(connection);
+            } else {
+                connection.close();
+            }
+        }
+    }
+
+    private Lent lendConnection()
+    throws DatabaseException {
+        var pool = datasource_.getPool();
+        if (!datasource_.isPooled() ||
+            pool.hasThreadConnection(Thread.currentThread())) {
+            return new Lent(datasource_.getConnection(), false);
+        }
+        return new Lent(pool.reserveConnection(datasource_), true);
     }
 
     /**

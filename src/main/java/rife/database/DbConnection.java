@@ -49,7 +49,7 @@ public class DbConnection implements AutoCloseable {
     private static final int TRANSACTIONS_SUPPORTED = 1;
 
     private final Datasource datasource_;
-    private Connection connection_;
+    private volatile Connection connection_;
     private ArrayList<DbStatement> statements_;
     private int supportsTransactions_ = TRANSACTIONS_SUPPORT_UNKNOWN;
     private Thread transactionThread_ = null;
@@ -181,78 +181,97 @@ public class DbConnection implements AutoCloseable {
      */
     void cleanup()
     throws DatabaseException {
-        isolationAfterTransaction_ = -1;
-        reservedThread_ = null;
-        Thread transaction_thread = null;
-        // unregister a transaction thread
-        if (transactionThread_ != null) {
+        Connection connection;
+        ArrayList<DbStatement> statements;
+        Thread transaction_thread;
+        // lets go of the connection first, the JDBC calls below can block
+        // and must not hold this connection, which the pool checks
+        synchronized (this) {
+            connection = connection_;
+            statements = statements_;
+            statements_ = new ArrayList<>();
+            connection_ = null;
+            supportsTransactions_ = TRANSACTIONS_SUPPORT_UNKNOWN;
+            isolationAfterTransaction_ = -1;
+            reservedThread_ = null;
             transaction_thread = transactionThread_;
             transactionThread_ = null;
+            // a thread that waits for this connection learns that it's gone
+            this.notifyAll();
+        }
+        // so do the threads that wait for the pool, which can open a new
+        // connection in its place before the JDBC calls below return
+        if (datasource_.isPooled()) {
+            var pool = datasource_.getPool();
+            synchronized (pool) {
+                pool.notifyAll();
+            }
         }
 
         try {
-            DbStatement statement = null;
+            DatabaseException close_error = null;
 
-            // close all active statements
-            synchronized (this) {
-                while (!statements_.isEmpty()) {
-                    statement = statements_.get(0);
-                    statement.close();
+            // nothing else can close the JDBC connection once it's let go,
+            // so it's closed whatever the driver throws before that
+            try {
+                // close all active statements
+                for (var statement : statements) {
+                    try {
+                        statement.close();
+                    } catch (DatabaseException e) {
+                        if (null == close_error) {
+                            close_error = e;
+                        }
+                    }
                     try {
                         statement.cancel();
                     } catch (DatabaseException e) {
                         // don't do anything since some DBs don't correct support statement cancelling
                     }
                 }
-                statements_ = new ArrayList<>();
-            }
 
-            // reset the connection state
-            if (connection_ != null) {
                 // rollback an ongoing transaction
-                try {
-                    connection_.rollback();
-                    connection_.setAutoCommit(true);
-                } catch (SQLException ignored) {
+                if (connection != null) {
+                    try {
+                        connection.rollback();
+                        connection.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                    }
                 }
-
+            } finally {
                 // close the JDBC connection
-                try {
-                    connection_.close();
-                } catch (SQLException ignored) {
+                if (connection != null) {
+                    try {
+                        connection.close();
+                    } catch (SQLException ignored) {
+                    }
                 }
             }
-            connection_ = null;
-            supportsTransactions_ = TRANSACTIONS_SUPPORT_UNKNOWN;
+
+            if (close_error != null) {
+                throw close_error;
+            }
         } finally {
             if (transaction_thread != null) {
-                datasource_.getPool().unregisterThreadConnection(transaction_thread);
+                datasource_.getPool().unregisterThreadConnection(transaction_thread, this);
             }
         }
     }
 
     /**
      * Performs the cleanup logic in case an exception is thrown during
-     * execution. If the connection is part of a pooled datasource, all
-     * connections in the pool will be closed and the whole pool will be setup
-     * cleanly again. If the connection isn't pooled, it will be cleaned up
-     * properly.
+     * execution. The connection is cleaned up properly. If it's part of a
+     * pooled datasource, its place in the pool gets a new connection when a
+     * thread needs one, the other connections of the pool aren't affected.
      *
      * @throws DatabaseException when an error occurs during the cleanup of
-     *                           the connection, or when an error occurs when the pool is set up again.
+     *                           the connection
      */
     void handleException()
     throws DatabaseException {
         if (!datasource_.isPooled()) {
-            synchronized (datasource_) {
-                synchronized (this) {
-                    // cleanup the connection resources
-                    cleanup();
-                    this.notifyAll();
-                }
-            }
+            cleanup();
         } else {
-            // recreate all the pooled connections
             datasource_.getPool().recreateConnection(this);
         }
     }
@@ -263,9 +282,9 @@ public class DbConnection implements AutoCloseable {
      * {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @return a new {@code DbStatement} instance
@@ -292,7 +311,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new StatementCreationErrorException(datasource_, e);
         }
     }
@@ -304,9 +323,9 @@ public class DbConnection implements AutoCloseable {
      * {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @param resultSetType        a result set type; one of ResultSet.TYPE_FORWARD_ONLY,
@@ -337,7 +356,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new StatementCreationErrorException(datasource_, e);
         }
     }
@@ -349,9 +368,9 @@ public class DbConnection implements AutoCloseable {
      * {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @param resultSetType        a result set type; one of ResultSet.TYPE_FORWARD_ONLY,
@@ -384,7 +403,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new StatementCreationErrorException(datasource_, e);
         }
     }
@@ -402,9 +421,9 @@ public class DbConnection implements AutoCloseable {
      * this {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @param sql a {@code String} instance with the SQL that is used to
@@ -436,7 +455,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new PreparedStatementCreationErrorException(datasource_, e);
         }
     }
@@ -458,9 +477,9 @@ public class DbConnection implements AutoCloseable {
      * this {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @param sql               a {@code String} instance with the SQL that is used to
@@ -495,7 +514,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new PreparedStatementCreationErrorException(datasource_, e);
         }
     }
@@ -511,9 +530,9 @@ public class DbConnection implements AutoCloseable {
      * this {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @param query a {@code Query} instance that is used to set up the
@@ -546,7 +565,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new PreparedStatementCreationErrorException(datasource_, e);
         }
     }
@@ -566,9 +585,9 @@ public class DbConnection implements AutoCloseable {
      * this {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @param query             a {@code Query} instance that is used to set up the
@@ -604,7 +623,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new PreparedStatementCreationErrorException(datasource_, e);
         }
     }
@@ -626,9 +645,9 @@ public class DbConnection implements AutoCloseable {
      * this {@code DbConnection} cleans up. It is recommended though to
      * manually close the statement when it's not needed anymore for sensible
      * resource preservation.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @param query                a {@code Query} instance that is used to set up the
@@ -676,7 +695,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new PreparedStatementCreationErrorException(datasource_, e);
         }
     }
@@ -701,8 +720,8 @@ public class DbConnection implements AutoCloseable {
      * <p>This information is only retrieved once and cached for the rest of
      * the lifetime of this connection.
      * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @return {@code true} if the {@code Datasource} supports
@@ -750,9 +769,12 @@ public class DbConnection implements AutoCloseable {
      * method of the {@code DbQueryManager} class instead.
      * <p>Starts a new transaction if the {@code Datasource} supports it.
      * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
+     * <p>While another thread holds the connection for a
+     * {@code DbQueryManager}, this waits until that thread is done with it,
+     * for as long as {@link Datasource#setPoolWaitTimeout(long)} allows.
      *
      * @return {@code true} if the transaction was successfully started;
      * or
@@ -760,7 +782,8 @@ public class DbConnection implements AutoCloseable {
      * transactions, or if a transaction is already active on this
      * {@code DbConnection}.
      * @throws DatabaseException when an error occurred during the creation
-     *                           of the new transaction, or when the active transaction has timed-out.
+     *                           of the new transaction, when the active transaction has timed-out,
+     *                           or when the connection didn't become free in time.
      * @see DbQueryManager#inTransaction(TransactionUser)
      * @see #supportsTransactions()
      * @see #commit()
@@ -778,7 +801,11 @@ public class DbConnection implements AutoCloseable {
         }
 
         synchronized (this) {
+            // a thread that's lent this connection only has it for a moment
+            awaitFor(() -> null == reservedThread_ || reservedThread_ == Thread.currentThread());
+
             // check if a thread has already got a hold of this connection
+            // through a transaction
             if (hasTransactionThread()) {
                 // if it's still active, it's impossible to begin a new
                 // transaction
@@ -803,7 +830,7 @@ public class DbConnection implements AutoCloseable {
             throw new TransactionBeginErrorException(datasource_, e);
         }
 
-        datasource_.getPool().registerThreadConnection(transactionThread_, this);
+        datasource_.getPool().registerThreadConnection(Thread.currentThread(), this);
 
         return true;
     }
@@ -817,8 +844,8 @@ public class DbConnection implements AutoCloseable {
      * <p>All transaction-related resources are cleared and all the threads
      * that are waiting for the transaction to terminate are woken up.
      * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @return {@code true} if the transaction was successfully
@@ -890,8 +917,8 @@ public class DbConnection implements AutoCloseable {
      * <p>All transaction-related resources are cleared and all the threads
      * that are waiting for the transaction to terminate are woken up.
      * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @return {@code true} if the transaction was successfully
@@ -963,12 +990,13 @@ public class DbConnection implements AutoCloseable {
     private void restoreIsolation() {
         var isolation = isolationAfterTransaction_;
         isolationAfterTransaction_ = -1;
-        if (isolation == -1 || isCleanedUp()) {
+        var connection = connection_;
+        if (isolation == -1 || null == connection) {
             return;
         }
 
         try {
-            connection_.setTransactionIsolation(isolation);
+            connection.setTransactionIsolation(isolation);
         } catch (SQLException e) {
             // a connection that kept the isolation of the transaction
             // can't return to the pool as-is
@@ -986,8 +1014,9 @@ public class DbConnection implements AutoCloseable {
      *
      * @return {@code true} if a statement can be executed by the current
      * thread on this {@code DbConnection}; or
-     * <p>{@code false} if the connection is closed or when a transaction
-     * is already active on this {@code DbConnection} for another thread.
+     * <p>{@code false} if the connection is closed, when a transaction
+     * is already active on this {@code DbConnection} for another thread, or
+     * when another thread holds it while a {@code DbQueryManager} uses it.
      * @see #supportsTransactions()
      * @see #beginTransaction()
      * @see #commit()
@@ -1018,20 +1047,80 @@ public class DbConnection implements AutoCloseable {
     // transactions that run inside it
     private void unregisterTransactionThread() {
         if (reservedThread_ != Thread.currentThread()) {
-            datasource_.getPool().unregisterThreadConnection(Thread.currentThread());
+            datasource_.getPool().unregisterThreadConnection(Thread.currentThread(), this);
         }
     }
 
-    // keeps the other threads from using this connection, which
-    // DbQueryManager.reserveConnection needs without a transaction
+    // a statement or setting that the database refuses, like one that names
+    // a table that doesn't exist, leaves a connection that still works as it
+    // is, since a thread can be reading other results through it
+    private void handleCreationException()
+    throws DatabaseException {
+        try {
+            var connection = connection_;
+            if (connection != null && connection.isValid(VALIDITY_TIMEOUT)) {
+                return;
+            }
+        } catch (SQLException e) {
+            // it's handled as a connection that no longer works
+        }
+        handleException();
+    }
+
+    private static final int VALIDITY_TIMEOUT = 5;
+
+    // waits under the lock that's notified when this connection is freed,
+    // for as long as the datasource lets a thread wait for a connection
+    void awaitFor(java.util.function.BooleanSupplier condition)
+    throws DatabaseException {
+        synchronized (this) {
+            var timeout = datasource_.getPoolWaitTimeout();
+            var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeout);
+            while (!condition.getAsBoolean()) {
+                if (isCleanedUp()) {
+                    throw new DatabaseException("The connection was closed while waiting for it.");
+                }
+                try {
+                    if (timeout <= 0) {
+                        this.wait();
+                    } else {
+                        var remaining = deadline - System.nanoTime();
+                        if (remaining <= 0) {
+                            throw new ConnectionWaitTimeoutException("The connection didn't become free within " + timeout + " ms.", datasource_.getPoolSize(), timeout);
+                        }
+                        java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new DatabaseException("Interrupted while waiting for the connection to become available.", e);
+                }
+            }
+        }
+    }
+
+    // keeps the other threads from using this connection, while
+    // DbQueryManager lends it, sets a transaction up on it, or runs the user
+    // of reserveConnection
     boolean reserve() {
         synchronized (this) {
-            if (reservedThread_ != null || hasTransactionThread()) {
+            // a transaction of this thread that wasn't completed still
+            // belongs to it
+            if (reservedThread_ != null ||
+                (hasTransactionThread() && transactionThread_ != Thread.currentThread())) {
                 return false;
             }
 
             reservedThread_ = Thread.currentThread();
             return true;
+        }
+    }
+
+    // the transaction that began on it keeps it from the other threads from
+    // here on
+    void unreserve() {
+        synchronized (this) {
+            reservedThread_ = null;
+            this.notifyAll();
         }
     }
 
@@ -1059,8 +1148,8 @@ public class DbConnection implements AutoCloseable {
      * Indicates whether the current thread has a valid transaction going on
      * for the execution of statements.
      * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again.
+     * automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one.
      *
      * @return {@code true} if a transaction is active that can be used
      * by the current thread; or
@@ -1105,11 +1194,12 @@ public class DbConnection implements AutoCloseable {
     public boolean isClosed()
     throws DatabaseException {
         try {
-            if (null == connection_) {
+            var connection = connection_;
+            if (null == connection) {
                 return true;
             }
 
-            return connection_.isClosed();
+            return connection.isClosed();
         } catch (SQLException e) {
             cleanup();
             throw new ConnectionStatusErrorException(datasource_, e);
@@ -1122,9 +1212,9 @@ public class DbConnection implements AutoCloseable {
      * represents a connection. The metadata includes information about the
      * database's tables, its supported SQL grammar, its stored procedures,
      * the capabilities of this connection, and so on.
-     * <p>If an exception is thrown, this {@code DbConnection} is
-     * automatically closed and if it's part of a pool, all the other
-     * connections are closed too and the pool is set up again. Also, any
+     * <p>If an exception is thrown and this {@code DbConnection} no longer
+     * works, it's automatically closed and if it's part of a pool, a new connection
+     * takes its place when a thread needs one. Also, any
      * ongoing transaction will be rolled-back automatically.
      *
      * @return a {@code DatabaseMetaData} object for this
@@ -1142,7 +1232,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new ConnectionMetaDataErrorException(datasource_, e);
         }
     }
@@ -1167,7 +1257,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new ConnectionMetaDataErrorException(datasource_, e);
         }
     }
@@ -1192,7 +1282,7 @@ public class DbConnection implements AutoCloseable {
         } catch (DatabaseException e) {
             throw e;
         } catch (Exception e) {
-            handleException();
+            handleCreationException();
             throw new ConnectionMetaDataErrorException(datasource_, e);
         }
     }

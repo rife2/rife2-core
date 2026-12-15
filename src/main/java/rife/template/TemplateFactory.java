@@ -359,7 +359,7 @@ public class TemplateFactory extends EnumClass<String> {
         }
     }
 
-    public synchronized void generateTemplate(String name, String encoding, String generationPath) {
+    public void generateTemplate(String name, String encoding, String generationPath) {
         if (null == name) throw new IllegalArgumentException("name can't be null.");
         if (name.isEmpty()) throw new IllegalArgumentException("name can't be empty.");
         if (null == generationPath) throw new IllegalArgumentException("generationPath can't be null.");
@@ -372,7 +372,9 @@ public class TemplateFactory extends EnumClass<String> {
         }
     }
 
-    public synchronized Class parse(String name, String encoding)
+    // not synchronized, since a template stored in a database is read while
+    // threads that hold a connection can be asking for a template
+    public Class parse(String name, String encoding)
     throws TemplateException {
         if (null == name) throw new IllegalArgumentException("name can't be null.");
         if (name.isEmpty()) throw new IllegalArgumentException("name can't be empty.");

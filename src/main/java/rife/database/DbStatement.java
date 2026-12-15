@@ -1263,7 +1263,8 @@ public class DbStatement implements Cloneable, AutoCloseable {
      * integrate with the connection pool.
      *
      * @throws DatabaseException when a database access error occurs or the
-     *                           connection isn't open or has timed-out
+     *                           connection isn't open, or it didn't become
+     *                           free in time
      * @since 1.0
      */
     void waitForConnection()
@@ -1273,19 +1274,7 @@ public class DbStatement implements Cloneable, AutoCloseable {
             throw new DatabaseException("The connection is not open.");
         }
 
-        while (true) {
-            if (!connection_.isFree()) {
-                try {
-                    synchronized (connection_) {
-                        connection_.wait();
-                    }
-                } catch (InterruptedException e) {
-                    throw new DatabaseException("Timeout while waiting for the connection to become available.");
-                }
-            } else {
-                break;
-            }
-        }
+        connection_.awaitFor(connection_::isFree);
     }
 
     /**
@@ -1353,43 +1342,43 @@ public class DbStatement implements Cloneable, AutoCloseable {
      */
     protected void handleException(Exception e)
     throws DatabaseException {
-        synchronized (this) {
-            try {
-                close();
-            } catch (DatabaseException ignored) {
-                // this is a defensive close, if it can't be closed again, it
-                // probably already is
-            }
+        // without holding this statement, since the rollback waits for the
+        // database, which pins a virtual thread before JDK 24
+        try {
+            close();
+        } catch (DatabaseException ignored) {
+            // this is a defensive close, if it can't be closed again, it
+            // probably already is
+        }
 
-            if (connection_.isTransactionValidForThread()) {
-                connection_.rollback();
-            } else {
-                synchronized (connection_) {
-                    connection_.notifyAll();
+        if (connection_.isTransactionValidForThread()) {
+            connection_.rollback();
+        } else {
+            synchronized (connection_) {
+                connection_.notifyAll();
+            }
+        }
+
+        // looks for conditions where the network connection was interrupted,
+        // requiring the database connection to handle the exception, as well
+        // as this statement
+        if (e instanceof SQLException sql_exception) {
+            if (connection_.getDatasource().getAliasedDriver().equals(Datasource.DRIVER_NAME_PGSQL)) {
+                var state = sql_exception.getSQLState();
+                if (state != null && state.startsWith("57P")) { // Class 57 — Operator Intervention : https://www.postgresql.org/docs/current/errcodes-appendix.html
+                    connection_.handleException();
                 }
-            }
-
-            // looks for conditions where the network connection was interrupted,
-            // requiring the database connection to handle the exception, as well
-            // as this statement
-            if (e instanceof SQLException sql_exception) {
-                if (connection_.getDatasource().getAliasedDriver().equals(Datasource.DRIVER_NAME_PGSQL)) {
-                    var state = sql_exception.getSQLState();
-                    if (state != null && state.startsWith("57P")) { // Class 57 — Operator Intervention : https://www.postgresql.org/docs/current/errcodes-appendix.html
+            } else if (connection_.getDatasource().getAliasedDriver().equals(Datasource.DRIVER_NAME_MYSQL)) {
+                if (e.getCause() != null) {
+                    if (IOException.class.isAssignableFrom(e.getCause().getClass())) { // MariaDB
+                        connection_.handleException();
+                    } else if (e.getCause().getCause() != null && IOException.class.isAssignableFrom(e.getCause().getCause().getClass())) { // MySQL
                         connection_.handleException();
                     }
-                } else if (connection_.getDatasource().getAliasedDriver().equals(Datasource.DRIVER_NAME_MYSQL)) {
-                    if (e.getCause() != null) {
-                        if (IOException.class.isAssignableFrom(e.getCause().getClass())) { // MariaDB
-                            connection_.handleException();
-                        } else if (e.getCause().getCause() != null && IOException.class.isAssignableFrom(e.getCause().getCause().getClass())) { // MySQL
-                            connection_.handleException();
-                        }
-                    }
-                } else if (connection_.getDatasource().getAliasedDriver().equals(Datasource.DRIVER_NAME_ORACLE)) {
-                    if (sql_exception.getErrorCode() == 17410) { // ORA-17410: No more data to read from socket
-                        connection_.handleException();
-                    }
+                }
+            } else if (connection_.getDatasource().getAliasedDriver().equals(Datasource.DRIVER_NAME_ORACLE)) {
+                if (sql_exception.getErrorCode() == 17410) { // ORA-17410: No more data to read from socket
+                    connection_.handleException();
                 }
             }
         }

@@ -46,6 +46,15 @@ public class Datasource implements AutoCloseable, Cloneable {
     public static HashMap<String, String> sDriverAliases = new HashMap<>();
     public static HashMap<String, String> sDriverNames = new HashMap<>();
 
+    /**
+     * How long a thread waits for a connection of the pool by default, in
+     * milliseconds.
+     *
+     * @see #setPoolWaitTimeout(long)
+     * @since 1.11.0
+     */
+    public static final long DEFAULT_POOL_WAIT_TIMEOUT = 30_000;
+
     public static String DRIVER_NAME_DERBY = "org.apache.derby.jdbc.EmbeddedDriver";
     public static String DRIVER_NAME_H2 = "org.h2.Driver";
     public static String DRIVER_NAME_HSQLDB = "org.hsqldb.jdbcDriver";
@@ -267,6 +276,15 @@ public class Datasource implements AutoCloseable, Cloneable {
      * Retrieves a free database connection. If no connection pool is used, a
      * new {@code DbConnection} will always be created, otherwise the first
      * available connection in the pool will be returned.
+     * <p>The connection isn't kept for the caller, so a {@code DbQueryManager}
+     * can lend it to another thread afterwards. A statement that starts while
+     * that thread has it waits until it's done, for as long as
+     * {@link #setPoolWaitTimeout(long)} allows, but the statement doesn't
+     * keep the connection while it runs, so the other thread can use it at
+     * the same time. To use a connection without other threads, keep it with
+     * {@link DbQueryManager#reserveConnection(DbConnectionUser)} or a
+     * transaction. When every connection of the pool is in use, this method
+     * waits for one in the same way.
      *
      * @return a free {@code DbConnection} instance which can be used to
      * create an execute statements
@@ -498,6 +516,9 @@ public class Datasource implements AutoCloseable, Cloneable {
     /**
      * Sets the size of the connection pool that will be used to connect to the
      * database.
+     * <p>The pool opens its connections as threads need them, up to this
+     * size. A connection that breaks is replaced when a thread next needs
+     * one, the other connections of the pool aren't affected.
      *
      * @param poolSize a positive {@code int} with the size of the pool,
      *                 providing {@code 0} will disable the use of a connection pool for
@@ -510,6 +531,47 @@ public class Datasource implements AutoCloseable, Cloneable {
         if (poolSize < 0) throw new IllegalArgumentException("poolSize can't be negative.");
 
         connectionPool_.setPoolSize(poolSize);
+    }
+
+    /**
+     * Retrieves how long a thread waits for a connection of the pool to
+     * become free.
+     *
+     * @return the time in milliseconds; or
+     * <p>{@code 0} when a thread waits for as long as it takes
+     * @see #setPoolWaitTimeout(long)
+     * @since 1.11.0
+     */
+    public long getPoolWaitTimeout() {
+        return connectionPool_.getWaitTimeout();
+    }
+
+    /**
+     * Sets how long a thread waits for a connection of the pool to become
+     * free, which is {@value #DEFAULT_POOL_WAIT_TIMEOUT} milliseconds by
+     * default.
+     * <p>A {@code DbQueryManager} keeps a connection of the pool to one
+     * thread until it's done with it, so when every connection is in use, the
+     * other threads wait. A thread that waits longer than this gets a
+     * {@link ConnectionWaitTimeoutException}, which shows a pool that's too
+     * small for the load, or threads that hold a connection while they wait
+     * for each other. A thread that's interrupted while it waits gets a
+     * {@code DatabaseException} and keeps its interrupted status.
+     * <p>On JDK 21 to 23, a virtual thread that waits for a connection keeps
+     * its carrier thread. When a great many wait at once, the other virtual
+     * threads stall until those waits end, so keep a time limit there, and
+     * don't have a virtual thread try again right after a
+     * {@code ConnectionWaitTimeoutException}.
+     *
+     * @param timeout the time in milliseconds; or {@code 0} to wait for as
+     *                long as it takes
+     * @see #getPoolWaitTimeout()
+     * @since 1.11.0
+     */
+    public void setPoolWaitTimeout(long timeout) {
+        if (timeout < 0) throw new IllegalArgumentException("timeout can't be negative.");
+
+        connectionPool_.setWaitTimeout(timeout);
     }
 
     /**

@@ -6,8 +6,11 @@ package rife.database;
 
 import rife.database.exceptions.DatabaseException;
 
+import rife.database.exceptions.ConnectionWaitTimeoutException;
+
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * This is a class designed for database connection pooling. By storing
@@ -19,9 +22,15 @@ import java.util.HashMap;
  * @since 1.0
  */
 public class ConnectionPool implements AutoCloseable {
-    private int poolSize_ = 0;
+    private volatile int poolSize_ = 0;
     private ArrayList<DbConnection> connectionPool_ = new ArrayList<>();
+    private int opening_ = 0;
     private final HashMap<Thread, DbConnection> threadConnections_ = new HashMap<>();
+    // a thread that waits after a refused connect tries again this often
+    // while the pool has room, each waiting thread on its own
+    private static final long CONNECT_RETRY_INTERVAL = TimeUnit.SECONDS.toNanos(1);
+
+    private volatile long waitTimeout_ = Datasource.DEFAULT_POOL_WAIT_TIMEOUT;
 
     /**
      * Create a new ConnectionPool
@@ -39,12 +48,10 @@ public class ConnectionPool implements AutoCloseable {
      */
     void setPoolSize(int poolSize) {
         synchronized (this) {
-            if (!connectionPool_.isEmpty()) {
-                cleanup();
-            }
-
             poolSize_ = poolSize;
+            this.notifyAll();
         }
+        cleanup();
     }
 
     /**
@@ -64,31 +71,8 @@ public class ConnectionPool implements AutoCloseable {
      * @since 1.0
      */
     boolean isInitialized() {
-        return !connectionPool_.isEmpty();
-    }
-
-    /**
-     * Fill the pool with connections. Prepare the pool by filling it with
-     * connections from the provided datasource
-     *
-     * @param datasource the {@link Datasource} to fill the pool with
-     *                   connections from
-     * @throws DatabaseException when an error occurred during the
-     *                           preparation of the pool
-     * @since 1.0
-     */
-    void preparePool(Datasource datasource)
-    throws DatabaseException {
         synchronized (this) {
-            cleanup();
-
-            connectionPool_.ensureCapacity(poolSize_);
-            for (int i = 0; i < poolSize_; i++) {
-                connectionPool_.add(datasource.createConnection());
-            }
-
-            assert poolSize_ == connectionPool_.size();
-            this.notifyAll();
+            return !connectionPool_.isEmpty();
         }
     }
 
@@ -102,25 +86,30 @@ public class ConnectionPool implements AutoCloseable {
      */
     public void cleanup()
     throws DatabaseException {
+        ArrayList<DbConnection> previous_pool;
         synchronized (this) {
             if (connectionPool_.isEmpty()) {
                 return;
             }
 
-            ArrayList<DbConnection> previous_pool;
-
             previous_pool = connectionPool_;
             connectionPool_ = new ArrayList<>();
-
-            if (previous_pool != null) {
-                for (DbConnection connection : previous_pool) {
-                    connection.cleanup();
-                }
-
-                previous_pool.clear();
-            }
-
             threadConnections_.clear();
+            this.notifyAll();
+        }
+
+        RuntimeException first_error = null;
+        for (var connection : previous_pool) {
+            try {
+                connection.cleanup();
+            } catch (RuntimeException e) {
+                if (null == first_error) {
+                    first_error = e;
+                }
+            }
+        }
+        if (first_error != null) {
+            throw first_error;
         }
     }
 
@@ -138,20 +127,27 @@ public class ConnectionPool implements AutoCloseable {
      */
     void registerThreadConnection(Thread thread, DbConnection connection) {
         synchronized (this) {
-            threadConnections_.put(thread, connection);
+            // a connection that was cleaned up meanwhile can't hold the
+            // thread's work anymore
+            if (!connection.isCleanedUp()) {
+                threadConnections_.put(thread, connection);
+            }
         }
     }
 
     /**
      * Removes the dedication of a connection for a specific thread.
      *
-     * @param thread the {@link Thread} whose {@link DbConnection} should
-     *               be unregistered.
+     * @param thread     the {@link Thread} whose {@link DbConnection} should
+     *                   be unregistered.
+     * @param connection the {@link DbConnection} the thread should still
+     *                   be registered to, since the thread can have another
+     *                   one by now
      * @since 1.0
      */
-    void unregisterThreadConnection(Thread thread) {
+    void unregisterThreadConnection(Thread thread, DbConnection connection) {
         synchronized (this) {
-            threadConnections_.remove(thread);
+            threadConnections_.remove(thread, connection);
             this.notifyAll();
         }
     }
@@ -170,21 +166,18 @@ public class ConnectionPool implements AutoCloseable {
     }
 
     /**
-     * Recreate the connection.
+     * Cleans up a broken connection. Its place in the pool gets a new
+     * connection when a thread needs one, the other connections of the
+     * pool aren't affected.
      *
-     * @param connection the {@link DbConnection} to be recreated
-     * @throws DatabaseException when there is a problem recreating the
-     *                           connection or cleaning up the old connection
+     * @param connection the broken {@link DbConnection}
+     * @throws DatabaseException when there is a problem cleaning up the
+     *                           connection
      * @since 1.0
      */
     void recreateConnection(DbConnection connection)
     throws DatabaseException {
-        synchronized (this) {
-            if (connectionPool_.remove(connection)) {
-                connectionPool_.add(connection.getDatasource().createConnection());
-            }
-            connection.cleanup();
-        }
+        connection.cleanup();
     }
 
     /**
@@ -202,61 +195,99 @@ public class ConnectionPool implements AutoCloseable {
      */
     DbConnection getConnection(Datasource datasource)
     throws DatabaseException {
+        var deadline = deadline();
         synchronized (this) {
             // check if the connection threads contains an entry for the
             // current thread so that transactions are treated in a
             // continuous fashion
-            if (threadConnections_.containsKey(Thread.currentThread())) {
-                DbConnection connection = threadConnections_.get(Thread.currentThread());
-                if (connection != null) {
-                    return connection;
+            var connection = threadConnections_.get(Thread.currentThread());
+            if (connection != null) {
+                return connection;
+            }
+        }
+
+        var connection = obtainPooledConnection(datasource, deadline, false);
+        if (connection != null) {
+            return connection;
+        }
+        return datasource.createConnection();
+    }
+
+    // null when there's no pool; connections open without holding this
+    // pool, since a connect can take as long as the database makes it, and
+    // the other threads need the pool to release theirs
+    private DbConnection obtainPooledConnection(Datasource datasource, Long deadline, boolean reserve)
+    throws DatabaseException {
+        DatabaseException connect_error = null;
+        long retry_at = 0;
+        while (true) {
+            synchronized (this) {
+                while (true) {
+                    if (poolSize_ <= 0) {
+                        return null;
+                    }
+
+                    var has_working = false;
+                    for (int i = 0; i < connectionPool_.size(); ) {
+                        var possible_connection = connectionPool_.get(i);
+                        if (possible_connection.isCleanedUp()) {
+                            connectionPool_.remove(i);
+                            continue;
+                        }
+                        has_working = true;
+                        if (possible_connection.isFree() &&
+                            (!reserve || possible_connection.reserve())) {
+                            // move the obtained connection to the end of the
+                            // connection pool list
+                            connectionPool_.remove(i);
+                            connectionPool_.add(possible_connection);
+                            return possible_connection;
+                        }
+                        i++;
+                    }
+
+                    var has_room = connectionPool_.size() + opening_ < poolSize_;
+                    if (has_room &&
+                        (null == connect_error || System.nanoTime() - retry_at >= 0)) {
+                        opening_++;
+                        break;
+                    }
+
+                    // a database that refuses new connections doesn't keep
+                    // a thread from the connections that still work
+                    if (connect_error != null && !has_working) {
+                        throw connect_error;
+                    }
+                    try {
+                        awaitFreed(deadline, has_room ? retry_at : null);
+                    } catch (ConnectionWaitTimeoutException e) {
+                        if (connect_error != null) {
+                            throw connect_error;
+                        }
+                        throw e;
+                    }
                 }
             }
 
-            // if there's no pool, create a new connection
-            if (0 == poolSize_) {
-                return datasource.createConnection();
-            }
-            // otherwise, try to obtain a free connection in the pool
-            else {
-                DbConnection connection = null;
-
-                // iterate over the available connections and try to obtain the
-                // first free one
-                DbConnection possible_connection = null;
-                while (null == connection) {
-                    // prepare the pool if it's currently empty
-                    if (connectionPool_.size() < poolSize_) {
-                        preparePool(datasource);
-                    }
-
-                    for (int i = 0; i < connectionPool_.size(); i++) {
-                        possible_connection = connectionPool_.get(i);
-                        if (null == possible_connection ||
-                            possible_connection.isCleanedUp()) {
-                            connection = datasource.createConnection();
-                            connectionPool_.set(i, connection);
-                            break;
-                        } else if (possible_connection.isFree()) {
-                            connection = possible_connection;
-                            break;
+            DbConnection connection = null;
+            try {
+                connection = datasource.createConnection();
+            } catch (DatabaseException e) {
+                connect_error = e;
+                retry_at = System.nanoTime() + CONNECT_RETRY_INTERVAL;
+            } finally {
+                synchronized (this) {
+                    opening_--;
+                    if (connection != null) {
+                        if (reserve) {
+                            connection.reserve();
                         }
+                        connectionPool_.add(connection);
                     }
-
-                    if (null == connection) {
-                        try {
-                            this.wait();
-                        } catch (InterruptedException e) {
-                            Thread.yield();
-                        }
-                    }
+                    this.notifyAll();
                 }
-
-                // move the obtained connection to the end of the connection
-                // pool list
-                connectionPool_.remove(connection);
-                connectionPool_.add(connection);
-
+            }
+            if (connection != null) {
                 return connection;
             }
         }
@@ -266,28 +297,93 @@ public class ConnectionPool implements AutoCloseable {
     // holding this pool, which the other threads need for their connections
     DbConnection reserveConnection(Datasource datasource)
     throws DatabaseException {
+        var deadline = deadline();
+        var thread = Thread.currentThread();
         synchronized (this) {
             while (true) {
-                var connection = getConnection(datasource);
+                var connection = threadConnections_.get(thread);
+                if (null == connection) {
+                    break;
+                }
                 if (connection.reserve()) {
-                    registerThreadConnection(Thread.currentThread(), connection);
                     return connection;
                 }
 
-                try {
-                    this.wait();
-                } catch (InterruptedException e) {
-                    Thread.yield();
+                awaitFreed(deadline);
+            }
+        }
+
+        var connection = obtainPooledConnection(datasource, deadline, true);
+        if (null == connection) {
+            connection = datasource.createConnection();
+            connection.reserve();
+        }
+        registerThreadConnection(thread, connection);
+        return connection;
+    }
+
+    void setWaitTimeout(long timeout) {
+        waitTimeout_ = timeout;
+    }
+
+    long getWaitTimeout() {
+        return waitTimeout_;
+    }
+
+    // null when the threads wait for as long as it takes
+    private Long deadline() {
+        var timeout = waitTimeout_;
+        if (timeout <= 0) {
+            return null;
+        }
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+    }
+
+    // waits on the monitor of this pool rather than on a lock, since a virtual
+    // thread that calls from inside a synchronized block can't let go of its
+    // carrier before JDK 24, and only a monitor gets a carrier added then
+    private void awaitFreed(Long deadline)
+    throws DatabaseException {
+        awaitFreed(deadline, null);
+    }
+
+    private void awaitFreed(Long deadline, Long wakeAt)
+    throws DatabaseException {
+        try {
+            var now = System.nanoTime();
+            if (null == deadline && null == wakeAt) {
+                this.wait();
+                return;
+            }
+            var remaining = Long.MAX_VALUE;
+            if (deadline != null) {
+                remaining = deadline - now;
+                if (remaining <= 0) {
+                    throw new ConnectionWaitTimeoutException(poolSize_, waitTimeout_);
                 }
             }
+            if (wakeAt != null) {
+                remaining = Math.min(remaining, Math.max(1, wakeAt - now));
+            }
+            TimeUnit.NANOSECONDS.timedWait(this, remaining);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DatabaseException("Interrupted while waiting for a free connection of the pool.", e);
         }
     }
 
     void releaseConnection(DbConnection connection)
     throws DatabaseException {
-        connection.release();
-        // wakes the threads that wait for a free connection
-        unregisterThreadConnection(Thread.currentThread());
+        try {
+            connection.release();
+        } finally {
+            // a transaction that began on it while it was lent still belongs
+            // to this thread, until it's committed or rolled back
+            if (!connection.isTransactionValidForThread()) {
+                // wakes the threads that wait for a free connection
+                unregisterThreadConnection(Thread.currentThread(), connection);
+            }
+        }
     }
 
     @Override
@@ -296,4 +392,3 @@ public class ConnectionPool implements AutoCloseable {
         cleanup();
     }
 }
-

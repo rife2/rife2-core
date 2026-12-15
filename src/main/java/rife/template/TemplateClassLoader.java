@@ -5,6 +5,9 @@
 package rife.template;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
@@ -12,7 +15,6 @@ import rife.config.RifeConfig;
 import rife.resources.ResourceFinder;
 import rife.template.exceptions.TemplateException;
 import rife.tools.FileUtils;
-import rife.tools.exceptions.FileUtilsErrorException;
 
 class TemplateClassLoader extends ClassLoader {
     private final TemplateFactory templateFactory_;
@@ -105,6 +107,15 @@ class TemplateClassLoader extends ClassLoader {
             }
 
             if (null == c) {
+                // compiled outside the lock, since a template stored in a
+                // database is read with a connection that threads waiting
+                // for the lock can be holding
+                String generation_path = null;
+                if (RifeConfig.template().getGenerateClasses()) {
+                    generation_path = RifeConfig.template().getGenerationPath();
+                }
+                var raw = compileTemplate(templateFactory_, classname, encoding, generation_path);
+
                 // intern the classname to get a synchronization lock monitor
                 // that is specific for the current class that is loaded and
                 // that will not lock up the classloading of all other classes
@@ -117,12 +128,6 @@ class TemplateClassLoader extends ClassLoader {
                     // reuse the existing class if it has already been defined
                     c = findLoadedClass(classname);
                     if (null == c) {
-                        String generation_path = null;
-                        if (RifeConfig.template().getGenerateClasses()) {
-                            generation_path = RifeConfig.template().getGenerationPath();
-                        }
-                        var raw = compileTemplate(templateFactory_, classname, encoding, generation_path);
-
                         // define the bytes of the class for this classloader
                         c = defineClass(classname, raw, 0, raw.length);
                     }
@@ -178,7 +183,7 @@ class TemplateClassLoader extends ClassLoader {
 
             // prepare the package directory
             if (!file_package_dir.exists()) {
-                if (!file_package_dir.mkdirs()) {
+                if (!file_package_dir.mkdirs() && !file_package_dir.isDirectory()) {
                     throw new ClassNotFoundException("Couldn't create the template package directory : '" + package_dir + "'.");
                 }
             } else if (!file_package_dir.isDirectory()) {
@@ -187,9 +192,25 @@ class TemplateClassLoader extends ClassLoader {
                 throw new ClassNotFoundException("The template package directory '" + package_dir + "' is not writable.");
             }
 
+            // moved into place whole, since another thread can be loading
+            // the class file while this one compiles the template again
+            File file_written = null;
             try {
-                FileUtils.writeBytes(byte_code, file_class);
-            } catch (FileUtilsErrorException e) {
+                // a temporary file needs a prefix of at least three characters
+                file_written = File.createTempFile(template_classname + "___", ".tmp", file_package_dir);
+                FileUtils.writeBytes(byte_code, file_written);
+                try {
+                    Files.move(file_written.toPath(), file_class.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                    // Windows refuses to replace a file that's open for reading
+                    file_written.delete();
+                    file_written = null;
+                    FileUtils.writeBytes(byte_code, file_class);
+                }
+            } catch (IOException e) {
+                if (file_written != null) {
+                    file_written.delete();
+                }
                 throw new ClassNotFoundException("Error while writing the contents of the template class file '" + classname + "'.", e);
             }
         }

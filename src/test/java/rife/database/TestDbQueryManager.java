@@ -4,6 +4,7 @@
  */
 package rife.database;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ArgumentsSource;
 import rife.database.exceptions.DatabaseException;
@@ -285,6 +286,1635 @@ public class TestDbQueryManager {
 
     @ParameterizedTest
     @ArgumentsSource(TestDatasources.class)
+    void testATransactionNeverBeginsOnAConnectionThatIsBeingRead(Datasource datasource)
+    throws Exception {
+        // a single connection is the one that both of them would be given
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            var reading = new java.util.concurrent.CountDownLatch(1);
+            var began = new java.util.concurrent.CountDownLatch(1);
+            var beganWhileReading = new boolean[1];
+            var errors = java.util.Collections.synchronizedList(new java.util.ArrayList<Throwable>());
+            var reader = new Thread(() -> {
+                try {
+                    manager.executeFetchFirst(new Select(single).from("tbltest"), new DbRowProcessor() {
+                        public boolean processRow(ResultSet resultSet)
+                        throws SQLException {
+                            reading.countDown();
+                            try {
+                                beganWhileReading[0] = began.await(300, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            } catch (InterruptedException e) {
+                                throw new RuntimeException(e);
+                            }
+                            return true;
+                        }
+                    });
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+            var transaction = new Thread(() -> {
+                try {
+                    assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    manager.inTransaction(() -> {
+                        began.countDown();
+                        manager.executeUpdate("INSERT INTO tbltest VALUES (2, 'written')");
+                    });
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+            reader.start();
+            transaction.start();
+            reader.join(10_000);
+            transaction.join(10_000);
+            assertFalse(reader.isAlive());
+            assertFalse(transaction.isAlive());
+
+            assertTrue(errors.isEmpty(), errors.toString());
+            assertFalse(beganWhileReading[0], "the transaction began on the connection that was being read");
+            assertEquals(2, manager.executeGetFirstInt(new Select(single).field("count(*)").from("tbltest")));
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testAConnectionIsNeverLentWhileATransactionIsSetUpOnIt(Datasource datasource)
+    throws Exception {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            var picked = new java.util.concurrent.CountDownLatch(1);
+            var reading = new java.util.concurrent.CountDownLatch(1);
+            var checked = new java.util.concurrent.CountDownLatch(1);
+            var readerInside = new java.util.concurrent.atomic.AtomicBoolean();
+            var overlapped = new boolean[1];
+            var errors = java.util.Collections.synchronizedList(new java.util.ArrayList<Throwable>());
+            // the transaction has its connection and is asked for its
+            // isolation when the read starts
+            var transaction = new Thread(() -> {
+                try {
+                    manager.inTransaction(new DbTransactionUserWithoutResult<>() {
+                        public int getTransactionIsolation() {
+                            picked.countDown();
+                            try {
+                                reading.await(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            } catch (InterruptedException e) {
+                                throw new RuntimeException(e);
+                            }
+                            return -1;
+                        }
+
+                        public void useTransactionWithoutResult() {
+                            overlapped[0] = readerInside.get();
+                            checked.countDown();
+                            manager.executeUpdate("INSERT INTO tbltest VALUES (2, 'written')");
+                        }
+                    });
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+            var reader = new Thread(() -> {
+                try {
+                    assertTrue(picked.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    manager.executeFetchFirst(new Select(single).from("tbltest"), new DbRowProcessor() {
+                        public boolean processRow(ResultSet resultSet)
+                        throws SQLException {
+                            readerInside.set(true);
+                            reading.countDown();
+                            try {
+                                checked.await(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            } catch (InterruptedException e) {
+                                throw new RuntimeException(e);
+                            }
+                            readerInside.set(false);
+                            return true;
+                        }
+                    });
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+            transaction.start();
+            reader.start();
+            transaction.join(10_000);
+            reader.join(10_000);
+            assertFalse(transaction.isAlive());
+            assertFalse(reader.isAlive());
+
+            assertTrue(errors.isEmpty(), errors.toString());
+            assertFalse(overlapped[0], "the connection was lent while the transaction was set up on it");
+            assertEquals(2, manager.executeGetFirstInt(new Select(single).field("count(*)").from("tbltest")));
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testARawTransactionWaitsForALentConnection(Datasource datasource)
+    throws Exception {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            if (!manager.getConnection().supportsTransactions()) {
+                return;
+            }
+            // obtained while it was free, and lent before the transaction
+            // is asked for
+            var raw = single.getConnection();
+            var reading = new java.util.concurrent.CountDownLatch(1);
+            var asked = new java.util.concurrent.CountDownLatch(1);
+            var errors = java.util.Collections.synchronizedList(new java.util.ArrayList<Throwable>());
+            var reader = new Thread(() -> {
+                try {
+                    manager.executeFetchFirst(new Select(single).from("tbltest"), new DbRowProcessor() {
+                        public boolean processRow(ResultSet resultSet) {
+                            reading.countDown();
+                            try {
+                                asked.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                throw new RuntimeException(e);
+                            }
+                            return true;
+                        }
+                    });
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+            var began = new java.util.concurrent.atomic.AtomicBoolean();
+            var beginner = new Thread(() -> {
+                try {
+                    began.set(raw.beginTransaction());
+                    raw.rollback();
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+            reader.start();
+            assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            try {
+                beginner.start();
+                for (var i = 0; i < 500 && !isWaiting(beginner); i++) {
+                    Thread.sleep(2);
+                }
+                assertTrue(beginner.isAlive(), "a transaction began on the connection that another thread was reading through");
+                assertFalse(began.get());
+            } finally {
+                asked.countDown();
+                reader.join(10_000);
+                beginner.join(10_000);
+            }
+            assertFalse(reader.isAlive());
+            assertFalse(beginner.isAlive());
+            assertTrue(errors.isEmpty(), errors.toString());
+            assertTrue(began.get(), "the transaction didn't begin once the connection was free");
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testAStatementStopsWaitingForAConnectionThatIsClosedMeanwhile(Datasource datasource)
+    throws Exception {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            // the connection is closed while the statement waits, which only
+            // goes wrong when the closing ends before the statement looks again
+            for (var attempt = 0; attempt < 30; attempt++) {
+                var raw = single.getConnection();
+                var statement = raw.createStatement();
+                var reading = new java.util.concurrent.CountDownLatch(1);
+                var waiting = new java.util.concurrent.CountDownLatch(1);
+                var reader = new Thread(() -> {
+                    try {
+                        manager.executeFetchFirst(new Select(single).from("tbltest"), new DbRowProcessor() {
+                            public boolean processRow(ResultSet resultSet) {
+                                reading.countDown();
+                                try {
+                                    waiting.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                                    raw.handleException();
+                                } catch (Exception e) {
+                                    // the connection is gone either way
+                                }
+                                return true;
+                            }
+                        });
+                    } catch (Throwable e) {
+                        // it read from the connection that was closed
+                    }
+                });
+                var waiter = new Thread(() -> {
+                    try {
+                        statement.executeQuery(new Select(single).from("tbltest"));
+                    } catch (Throwable e) {
+                        // the connection was closed
+                    }
+                });
+                reader.setDaemon(true);
+                waiter.setDaemon(true);
+                reader.start();
+                assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                waiter.start();
+                for (var i = 0; i < 500 && !isWaiting(waiter); i++) {
+                    Thread.sleep(2);
+                }
+                assertTrue(isWaiting(waiter), waiter.getState().toString());
+                waiting.countDown();
+                reader.join(10_000);
+                waiter.join(2_000);
+
+                assertFalse(reader.isAlive());
+                assertFalse(waiter.isAlive(), "the statement kept waiting for a connection that was closed, attempt " + attempt);
+            }
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    // an H2 data source whose statements return from cancel() without
+    // throwing once they're closed, like the PostgreSQL and MySQL drivers do
+    private static class QuietCancel implements javax.sql.DataSource {
+        private final String url_;
+
+        QuietCancel(String url) {
+            url_ = url;
+        }
+
+        private static Object wrap(Object target, Class<?> type) {
+            return java.lang.reflect.Proxy.newProxyInstance(QuietCancel.class.getClassLoader(), new Class<?>[]{type}, (proxy, method, arguments) -> {
+                if (method.getName().equals("cancel") && target instanceof java.sql.Statement) {
+                    return null;
+                }
+                try {
+                    var result = method.invoke(target, arguments);
+                    if (result instanceof java.sql.PreparedStatement statement) return wrap(statement, java.sql.PreparedStatement.class);
+                    if (result instanceof java.sql.Statement statement) return wrap(statement, java.sql.Statement.class);
+                    return result;
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    throw e.getCause();
+                }
+            });
+        }
+
+        public java.sql.Connection getConnection() throws java.sql.SQLException {
+            return (java.sql.Connection) wrap(new org.h2.Driver().connect(url_, new java.util.Properties()), java.sql.Connection.class);
+        }
+
+        public java.sql.Connection getConnection(String user, String password) throws java.sql.SQLException {
+            return getConnection();
+        }
+
+        public java.io.PrintWriter getLogWriter() {
+            return null;
+        }
+
+        public void setLogWriter(java.io.PrintWriter out) {
+        }
+
+        public void setLoginTimeout(int seconds) {
+        }
+
+        public int getLoginTimeout() {
+            return 0;
+        }
+
+        public java.util.logging.Logger getParentLogger() {
+            return java.util.logging.Logger.getGlobal();
+        }
+
+        public <T> T unwrap(Class<T> type) {
+            return null;
+        }
+
+        public boolean isWrapperFor(Class<?> type) {
+            return false;
+        }
+    }
+
+    @Test
+    void testAStatementStopsWaitingWhenTheConnectionIsClosedWithoutAnError()
+    throws Exception {
+        var single = new Datasource(new QuietCancel("jdbc:h2:mem:quietcancel;DB_CLOSE_DELAY=-1"), "org.h2.Driver", "sa", "", 1);
+        // the wait would otherwise only end when its time is up
+        single.setPoolWaitTimeout(0);
+        var manager = new DbQueryManager(single);
+        try {
+            var statement = single.getConnection().createStatement();
+            var inside = new java.util.concurrent.CountDownLatch(1);
+            var close = new java.util.concurrent.CountDownLatch(1);
+            var holder = new Thread(() -> {
+                try {
+                    manager.inTransaction(() -> {
+                        inside.countDown();
+                        try {
+                            close.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            throw new RuntimeException(e);
+                        }
+                        single.getPool().cleanup();
+                    });
+                } catch (Throwable e) {
+                    // the transaction's connection is gone
+                }
+            });
+            var waiter = new Thread(() -> {
+                try {
+                    statement.executeQuery("SELECT 1");
+                } catch (Throwable e) {
+                    // the connection was closed
+                }
+            });
+            holder.setDaemon(true);
+            waiter.setDaemon(true);
+            holder.start();
+            assertTrue(inside.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            waiter.start();
+            for (var i = 0; i < 500 && !isWaiting(waiter); i++) {
+                Thread.sleep(2);
+            }
+            assertTrue(isWaiting(waiter), waiter.getState().toString());
+            close.countDown();
+            holder.join(10_000);
+            waiter.join(2_000);
+
+            assertFalse(holder.isAlive());
+            assertFalse(waiter.isAlive(), "the statement kept waiting for a connection that was closed");
+        } finally {
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testAThreadGetsTheConnectionOfItsOwnOpenTransaction(Datasource datasource) {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        // a thread that waited for itself would only stop when its time is up
+        single.setPoolWaitTimeout(2_000);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        DbConnection open = null;
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            var opened = new DbConnection[1];
+            // a transaction that its code began and didn't complete
+            manager.executeFetchFirst(new Select(single).from("tbltest"), new DbRowProcessor() {
+                public boolean processRow(ResultSet resultSet) {
+                    opened[0] = single.getConnection();
+                    assertTrue(opened[0].beginTransaction());
+                    return false;
+                }
+            });
+            open = opened[0];
+
+            assertEquals(1, manager.executeGetFirstInt(new Select(single).field("id").from("tbltest")));
+        } finally {
+            if (open != null) {
+                open.rollback();
+            }
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testAQueryThatCantBePreparedLeavesItsConnectionWorking(Datasource datasource) {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            for (var id = 1; id <= 3; id++) {
+                manager.executeUpdate("INSERT INTO tbltest VALUES (" + id + ", 'read')");
+            }
+            var read = new java.util.ArrayList<Integer>();
+            var after = new java.util.ArrayList<Integer>();
+            Runnable fetch = () -> manager.executeFetchAll(new Select(single).from("tbltest").orderBy("id"), new DbRowProcessor() {
+                public boolean processRow(ResultSet resultSet)
+                throws SQLException {
+                    read.add(resultSet.getInt("id"));
+                    if (1 == read.size()) {
+                        assertThrows(DatabaseException.class, () -> manager.executeGetFirstInt(new Select(single).field("id").from("tblmissing")));
+                        after.add(manager.executeGetFirstInt(new Select(single).field("id").from("tbltest").orderBy("id")));
+                    }
+                    return true;
+                }
+            });
+
+            if (single.getAliasedDriver().equals(Datasource.DRIVER_NAME_DERBY)) {
+                // Derby closes the results that are being read when a
+                // statement fails
+                assertThrows(DatabaseException.class, fetch::run);
+                assertEquals(List.of(1), read);
+            } else {
+                fetch.run();
+                assertEquals(List.of(1, 2, 3), read);
+            }
+            assertEquals(List.of(1), after);
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    // a wait that has a time limit is a timed one
+    private static boolean isWaiting(Thread thread) {
+        var state = thread.getState();
+        return Thread.State.WAITING == state || Thread.State.TIMED_WAITING == state;
+    }
+
+    // runs the waiter while another thread reads through the only connection
+    // and gives it the connection that's being read through
+    private static void whileTheOnlyConnectionIsRead(Datasource single, DbQueryManager manager, java.util.function.Consumer<DbConnection> waiter)
+    throws Exception {
+        var reading = new java.util.concurrent.CountDownLatch(1);
+        var done = new java.util.concurrent.CountDownLatch(1);
+        var read = new DbConnection[1];
+        var reader = new Thread(() -> manager.executeFetchFirst(new Select(single).from("tbltest"), new DbRowProcessor() {
+            public boolean processRow(ResultSet resultSet) {
+                read[0] = single.getConnection();
+                reading.countDown();
+                try {
+                    done.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+                return false;
+            }
+        }));
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            waiter.accept(read[0]);
+        } finally {
+            done.countDown();
+            reader.join(10_000);
+        }
+        assertFalse(reader.isAlive());
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testAThreadStopsWaitingForThePoolWhenItsTimeIsUp(Datasource datasource)
+    throws Exception {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        assertEquals(Datasource.DEFAULT_POOL_WAIT_TIMEOUT, single.getPoolWaitTimeout());
+        single.setPoolWaitTimeout(300);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            whileTheOnlyConnectionIsRead(single, manager, read -> {
+                var start = System.nanoTime();
+                var e = assertThrows(rife.database.exceptions.ConnectionWaitTimeoutException.class,
+                    () -> manager.executeGetFirstInt(new Select(single).field("id").from("tbltest")));
+                var waited = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                assertTrue(waited >= 300 && waited < 5_000, "waited " + waited + " ms");
+                assertEquals(1, e.getPoolSize());
+                assertEquals(300, e.getTimeout());
+            });
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testAThreadThatWaitsForThePoolCanBeInterrupted(Datasource datasource)
+    throws Exception {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        single.setPoolWaitTimeout(0);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            whileTheOnlyConnectionIsRead(single, manager, read -> {
+                var failed = new Throwable[1];
+                var interrupted = new boolean[1];
+                var waiter = new Thread(() -> {
+                    try {
+                        manager.executeGetFirstInt(new Select(single).field("id").from("tbltest"));
+                    } catch (Throwable e) {
+                        failed[0] = e;
+                    }
+                    interrupted[0] = Thread.currentThread().isInterrupted();
+                });
+                waiter.setDaemon(true);
+                waiter.start();
+                try {
+                    for (var i = 0; i < 500 && !isWaiting(waiter); i++) {
+                        Thread.sleep(2);
+                    }
+                    assertTrue(isWaiting(waiter), waiter.getState().toString());
+                    waiter.interrupt();
+                    waiter.join(2_000);
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+                assertFalse(waiter.isAlive(), "the interrupted thread kept waiting for the pool");
+                assertInstanceOf(DatabaseException.class, failed[0]);
+                assertTrue(interrupted[0]);
+            });
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testEveryThreadThatWaitsToStartATransactionCanBeInterrupted(Datasource datasource)
+    throws Exception {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        single.setPoolWaitTimeout(0);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            whileTheOnlyConnectionIsRead(single, manager, read -> {
+                var waiters = new Thread[2];
+                var failed = new Throwable[2];
+                try {
+                    for (var i = 0; i < waiters.length; i++) {
+                        var index = i;
+                        waiters[i] = new Thread(() -> {
+                            try {
+                                manager.inTransaction(() -> manager.executeGetFirstInt(new Select(single).field("id").from("tbltest")));
+                            } catch (Throwable e) {
+                                failed[index] = e;
+                            }
+                        });
+                        waiters[i].setDaemon(true);
+                        waiters[i].start();
+                        for (var j = 0; j < 500 && !isWaiting(waiters[i]); j++) {
+                            Thread.sleep(2);
+                        }
+                    }
+                    // the thread that started waiting last
+                    waiters[1].interrupt();
+                    waiters[1].join(2_000);
+                    assertFalse(waiters[1].isAlive(), "the interrupted thread kept waiting to start its transaction");
+                    assertInstanceOf(DatabaseException.class, failed[1]);
+                    waiters[0].interrupt();
+                    waiters[0].join(2_000);
+                    assertFalse(waiters[0].isAlive());
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testAConnectionThatReplacesABrokenOneGoesToAWaitingThread(Datasource datasource)
+    throws Exception {
+        var single = new Datasource(datasource.getDriver(), datasource.getUrl(), datasource.getUser(), datasource.getPassword(), 1);
+        single.setPoolWaitTimeout(0);
+        var manager = new DbQueryManager(single);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'read')");
+            whileTheOnlyConnectionIsRead(single, manager, read -> {
+                var result = new Integer[1];
+                var waiter = new Thread(() -> result[0] = manager.executeGetFirstInt(new Select(single).field("id").from("tbltest")));
+                waiter.setDaemon(true);
+                waiter.start();
+                try {
+                    for (var i = 0; i < 500 && !isWaiting(waiter); i++) {
+                        Thread.sleep(2);
+                    }
+                    assertTrue(isWaiting(waiter), waiter.getState().toString());
+                    // the reader's connection breaks and is replaced, while
+                    // the reader is still in its row processor
+                    single.getPool().recreateConnection(read);
+                    waiter.join(2_000);
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+                assertFalse(waiter.isAlive(), "the waiting thread didn't get the connection that replaced the broken one");
+                assertEquals(1, result[0]);
+            });
+        } finally {
+            tearDown(single);
+            single.getPool().cleanup();
+        }
+    }
+
+    // an H2 data source that can refuse new connections, make a connect wait,
+    // or make one thread's statement close wait, like a database that fails
+    private static class Faulty implements javax.sql.DataSource {
+        private final String url_;
+        volatile boolean refuse_ = false;
+        volatile int limit_ = Integer.MAX_VALUE;
+        final java.util.concurrent.atomic.AtomicInteger opened_ = new java.util.concurrent.atomic.AtomicInteger();
+        volatile java.util.concurrent.CountDownLatch connectGate_ = null;
+        volatile long connectDelay_ = 0;
+        volatile Thread slowCloser_ = null;
+        final java.util.concurrent.CountDownLatch closeGate_ = new java.util.concurrent.CountDownLatch(1);
+        volatile Thread slowRollbacker_ = null;
+        final java.util.concurrent.CountDownLatch rollbackGate_ = new java.util.concurrent.CountDownLatch(1);
+        volatile boolean uncheckedStatementClose_ = false;
+        final java.util.List<java.sql.Connection> jdbc_ = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        Faulty(String name) {
+            url_ = "jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1";
+        }
+
+        Datasource datasource(int poolSize) {
+            var datasource = new Datasource(this, "org.h2.Driver", "sa", "", poolSize);
+            datasource.setPoolWaitTimeout(2_000);
+            return datasource;
+        }
+
+        private static void await(java.util.concurrent.CountDownLatch gate) {
+            try {
+                gate.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private Object wrap(Object target, Class<?> type) {
+            return java.lang.reflect.Proxy.newProxyInstance(Faulty.class.getClassLoader(), new Class<?>[]{type}, (proxy, method, arguments) -> {
+                if (method.getName().equals("close") && target instanceof java.sql.Statement &&
+                    Thread.currentThread() == slowCloser_) {
+                    await(closeGate_);
+                }
+                if (method.getName().equals("close") && target instanceof java.sql.Statement &&
+                    uncheckedStatementClose_) {
+                    throw new IllegalStateException("The driver failed to close a statement.");
+                }
+                if (method.getName().equals("rollback") && target instanceof java.sql.Connection &&
+                    Thread.currentThread() == slowRollbacker_) {
+                    await(rollbackGate_);
+                }
+                try {
+                    var result = method.invoke(target, arguments);
+                    if (result instanceof java.sql.PreparedStatement statement) return wrap(statement, java.sql.PreparedStatement.class);
+                    if (result instanceof java.sql.Statement statement) return wrap(statement, java.sql.Statement.class);
+                    return result;
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    throw e.getCause();
+                }
+            });
+        }
+
+        public java.sql.Connection getConnection() throws java.sql.SQLException {
+            if (refuse_ || opened_.get() >= limit_) {
+                throw new java.sql.SQLException("The database refuses new connections.", "08004");
+            }
+            opened_.incrementAndGet();
+            var gate = connectGate_;
+            if (gate != null) {
+                await(gate);
+            }
+            if (connectDelay_ > 0) {
+                try {
+                    Thread.sleep(connectDelay_);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            var connection = new org.h2.Driver().connect(url_, new java.util.Properties());
+            jdbc_.add(connection);
+            return (java.sql.Connection) wrap(connection, java.sql.Connection.class);
+        }
+
+        public java.sql.Connection getConnection(String user, String password) throws java.sql.SQLException {
+            return getConnection();
+        }
+
+        public java.io.PrintWriter getLogWriter() {
+            return null;
+        }
+
+        public void setLogWriter(java.io.PrintWriter out) {
+        }
+
+        public void setLoginTimeout(int seconds) {
+        }
+
+        public int getLoginTimeout() {
+            return 0;
+        }
+
+        public java.util.logging.Logger getParentLogger() {
+            return java.util.logging.Logger.getGlobal();
+        }
+
+        public <T> T unwrap(Class<T> type) {
+            return null;
+        }
+
+        public boolean isWrapperFor(Class<?> type) {
+            return false;
+        }
+    }
+
+    // runs the holder in a thread that keeps the connection it was lent
+    // until the returned latch is counted down
+    private static Thread holdALentConnection(DbQueryManager manager, DbConnection[] held, java.util.concurrent.CountDownLatch release, Runnable afterwards)
+    throws InterruptedException {
+        var holding = new java.util.concurrent.CountDownLatch(1);
+        var datasource = manager.getDatasource();
+        var holder = new Thread(() -> {
+            try {
+                manager.executeFetchFirst(new Select(datasource).from("tbltest"), new DbRowProcessor() {
+                    public boolean processRow(ResultSet resultSet) {
+                        held[0] = datasource.getConnection();
+                        holding.countDown();
+                        try {
+                            release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            throw new RuntimeException(e);
+                        }
+                        return false;
+                    }
+                });
+            } catch (DatabaseException ignored) {
+                // the connection it holds can be broken by the test
+            }
+            if (afterwards != null) {
+                afterwards.run();
+            }
+        });
+        holder.setDaemon(true);
+        holder.start();
+        assertTrue(holding.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        return holder;
+    }
+
+    @Test
+    void testAFailedReplacementLeavesTheOtherConnectionsWorking()
+    throws Exception {
+        var faulty = new Faulty("failedreplacement");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (0, 'zero')");
+        var pooled = faulty.datasource(2);
+        pooled.setPoolWaitTimeout(300);
+        var manager = new DbQueryManager(pooled);
+        try {
+            var in_transaction = new java.util.concurrent.CountDownLatch(1);
+            var go_on = new java.util.concurrent.CountDownLatch(1);
+            var error = new Throwable[1];
+            var transaction = new Thread(() -> {
+                try {
+                    manager.inTransaction(() -> {
+                        manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'first')");
+                        in_transaction.countDown();
+                        try {
+                            go_on.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            throw new RuntimeException(e);
+                        }
+                        manager.executeUpdate("INSERT INTO tbltest VALUES (2, 'second')");
+                    });
+                } catch (Throwable e) {
+                    error[0] = e;
+                }
+            });
+            transaction.setDaemon(true);
+            transaction.start();
+            assertTrue(in_transaction.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+            // the other connection breaks while the database refuses new ones
+            var broken = new DbConnection[1];
+            manager.executeFetchFirst(new Select(pooled).from("tbltest"), new DbRowProcessor() {
+                public boolean processRow(ResultSet resultSet) {
+                    broken[0] = pooled.getConnection();
+                    return false;
+                }
+            });
+            faulty.refuse_ = true;
+            try {
+                pooled.getPool().recreateConnection(broken[0]);
+            } catch (DatabaseException ignored) {
+            }
+            assertThrows(DatabaseException.class, () -> manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+
+            go_on.countDown();
+            transaction.join(5_000);
+            assertFalse(transaction.isAlive());
+            assertNull(error[0]);
+
+            faulty.refuse_ = false;
+            assertEquals(3, manager.executeGetFirstInt(new Select(pooled).field("count(*)").from("tbltest")));
+        } finally {
+            faulty.refuse_ = false;
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testAPoolLargerThanTheDatabaseAllowsOpensWhatItNeeds()
+    throws Exception {
+        var faulty = new Faulty("poollargerthanallowed");
+        var pooled = faulty.datasource(3);
+        var manager = new DbQueryManager(pooled);
+        faulty.limit_ = 1;
+        try {
+            manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+            assertEquals(1, manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+            assertEquals(1, faulty.opened_.get());
+            manager.executeUpdate("DROP TABLE tbltest");
+        } finally {
+            pooled.getPool().cleanup();
+        }
+    }
+
+    @Test
+    void testAFreeConnectionIsLentBeforeABrokenOneIsReplaced()
+    throws Exception {
+        var faulty = new Faulty("freebeforereplaced");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        try {
+            // both connections are opened, the first one is the one that
+            // was used longest ago
+            var first = new DbConnection[1];
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var holder = holdALentConnection(manager, first, release, null);
+            assertEquals(1, manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+            release.countDown();
+            holder.join(5_000);
+
+            faulty.refuse_ = true;
+            pooled.getPool().recreateConnection(first[0]);
+            assertTrue(first[0].isCleanedUp());
+
+            assertEquals(1, manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+        } finally {
+            faulty.refuse_ = false;
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testAConnectWithoutPoolDoesntKeepOtherThreadsFromTheirConnections()
+    throws Exception {
+        var faulty = new Faulty("connectwithoutpool");
+        var unpooled = faulty.datasource(0);
+        var manager = new DbQueryManager(unpooled);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var connecting = new Thread[1];
+            var started = new long[1];
+            manager.inTransaction(() -> {
+                manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+                faulty.connectGate_ = gate;
+                connecting[0] = new Thread(() -> {
+                    try {
+                        manager.executeGetFirstInt(new Select(unpooled).field("id").from("tbltest"));
+                    } catch (DatabaseException ignored) {
+                    }
+                });
+                connecting[0].setDaemon(true);
+                started[0] = System.nanoTime();
+                connecting[0].start();
+                try {
+                    for (var i = 0; i < 500 && !isWaiting(connecting[0]); i++) {
+                        Thread.sleep(2);
+                    }
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+                assertTrue(isWaiting(connecting[0]), connecting[0].getState().toString());
+                manager.executeUpdate("INSERT INTO tbltest VALUES (2, 'two')");
+            });
+            var took = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started[0]);
+            assertTrue(took < 2_000, "the transaction waited " + took + " ms for another thread's connect");
+            faulty.connectGate_ = null;
+            gate.countDown();
+            connecting[0].join(5_000);
+            assertEquals(2, manager.executeGetFirstInt(new Select(unpooled).field("count(*)").from("tbltest")));
+        } finally {
+            faulty.connectGate_ = null;
+            gate.countDown();
+            manager.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testACleanupThatWaitsForTheDatabaseDoesntHoldThePool()
+    throws Exception {
+        var faulty = new Faulty("cleanupwaits");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        try {
+            var held = new DbConnection[1];
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var holder = holdALentConnection(manager, held, release, null);
+
+            // the held connection breaks, and closing its open statement
+            // waits for the database
+            var cleaner = new Thread(() -> {
+                faulty.slowCloser_ = Thread.currentThread();
+                try {
+                    pooled.getPool().recreateConnection(held[0]);
+                } catch (DatabaseException ignored) {
+                }
+            });
+            cleaner.setDaemon(true);
+            cleaner.start();
+            for (var i = 0; i < 500 && !isWaiting(cleaner); i++) {
+                Thread.sleep(2);
+            }
+            assertTrue(isWaiting(cleaner), cleaner.getState().toString());
+
+            var result = new Integer[1];
+            var reader = new Thread(() -> result[0] = manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+            reader.setDaemon(true);
+            reader.start();
+            reader.join(2_000);
+            var finished = !reader.isAlive();
+
+            faulty.closeGate_.countDown();
+            release.countDown();
+            cleaner.join(5_000);
+            holder.join(5_000);
+            reader.join(5_000);
+            assertTrue(finished, "the pool waited for the cleanup of another connection");
+            assertEquals(1, result[0]);
+        } finally {
+            faulty.closeGate_.countDown();
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    private static Thread startDaemon(Runnable runnable) {
+        var thread = new Thread(runnable);
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
+    }
+
+    private static void awaitWaiting(Thread thread)
+    throws InterruptedException {
+        for (var i = 0; i < 500 && !isWaiting(thread); i++) {
+            Thread.sleep(2);
+        }
+        assertTrue(isWaiting(thread), thread.getState().toString());
+    }
+
+    @Test
+    void testAPooledConnectDoesntKeepOtherThreadsFromTheirConnections()
+    throws Exception {
+        var faulty = new Faulty("pooledconnect");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var held = new DbConnection[1];
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var holder = holdALentConnection(manager, held, release, null);
+
+            faulty.connectGate_ = gate;
+            var connecting = startDaemon(() -> manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+            awaitWaiting(connecting);
+            faulty.connectGate_ = null;
+
+            var started = System.nanoTime();
+            release.countDown();
+            holder.join(5_000);
+            assertEquals(1, manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+            var took = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(took < 1_000, "the free connection waited " + took + " ms for another thread's connect");
+
+            gate.countDown();
+            connecting.join(5_000);
+            assertFalse(connecting.isAlive());
+        } finally {
+            faulty.connectGate_ = null;
+            gate.countDown();
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testARefusedConnectWaitsForAConnectionThatWorks()
+    throws Exception {
+        var faulty = new Faulty("refusedconnectwaits");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        try {
+            var held = new DbConnection[1];
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var holder = holdALentConnection(manager, held, release, null);
+
+            faulty.refuse_ = true;
+            var result = new Object[1];
+            var waiter = startDaemon(() -> {
+                try {
+                    result[0] = manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest"));
+                } catch (Throwable e) {
+                    result[0] = e;
+                }
+            });
+            awaitWaiting(waiter);
+            release.countDown();
+            holder.join(5_000);
+            waiter.join(5_000);
+            assertEquals(1, result[0]);
+
+            // without any connection that works, the refusal is reported at once
+            pooled.getPool().cleanup();
+            var started = System.nanoTime();
+            assertThrows(DatabaseException.class, () -> manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+            assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1_000);
+        } finally {
+            faulty.refuse_ = false;
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testARefusedConnectIsTriedAgainWhileThePoolHasRoom()
+    throws Exception {
+        var faulty = new Faulty("refusedconnectretried");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(2);
+        pooled.setPoolWaitTimeout(5_000);
+        var manager = new DbQueryManager(pooled);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var held = new DbConnection[1];
+            var holder = holdALentConnection(manager, held, release, null);
+
+            faulty.refuse_ = true;
+            var result = new Object[1];
+            var started = System.nanoTime();
+            var waiter = startDaemon(() -> {
+                try {
+                    result[0] = manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest"));
+                } catch (Throwable e) {
+                    result[0] = e;
+                }
+            });
+            awaitWaiting(waiter);
+            // the database accepts connections again while the other one stays held
+            faulty.refuse_ = false;
+            waiter.join(4_000);
+            var took = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertEquals(1, result[0]);
+            assertTrue(took < 3_000, "the request waited " + took + " ms");
+            release.countDown();
+            holder.join(5_000);
+        } finally {
+            faulty.refuse_ = false;
+            release.countDown();
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testAFailedFirstConnectLeavesTheSettingsChangeable() {
+        var faulty = new Faulty("failedfirstconnect");
+        var pooled = faulty.datasource(2);
+        faulty.refuse_ = true;
+        try {
+            assertThrows(DatabaseException.class, () -> new DbQueryManager(pooled).executeUpdate("CREATE TABLE tbltest (id INTEGER)"));
+            pooled.setPassword("");
+            pooled.setUser("sa");
+        } finally {
+            faulty.refuse_ = false;
+            pooled.getPool().cleanup();
+        }
+    }
+
+    @Test
+    void testAThreadThatWaitsForThePoolIsntKeptWaitingByTheCleanupOfABrokenConnection()
+    throws Exception {
+        var faulty = new Faulty("waiterduringcleanup");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(1);
+        pooled.setPoolWaitTimeout(5_000);
+        var manager = new DbQueryManager(pooled);
+        try {
+            var held = new DbConnection[1];
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var holder = holdALentConnection(manager, held, release, null);
+
+            var result = new Object[1];
+            var waiter = startDaemon(() -> {
+                try {
+                    result[0] = manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest"));
+                } catch (Throwable e) {
+                    result[0] = e;
+                }
+            });
+            awaitWaiting(waiter);
+
+            // the held connection breaks, and closing its open statement
+            // waits for the database
+            var cleaner = startDaemon(() -> {
+                faulty.slowCloser_ = Thread.currentThread();
+                try {
+                    pooled.getPool().recreateConnection(held[0]);
+                } catch (DatabaseException ignored) {
+                }
+            });
+            waiter.join(1_000);
+            var finished = !waiter.isAlive();
+
+            faulty.closeGate_.countDown();
+            release.countDown();
+            cleaner.join(5_000);
+            holder.join(5_000);
+            waiter.join(5_000);
+            assertTrue(finished, "the waiting thread only got a connection once the cleanup ended");
+            assertEquals(1, result[0]);
+        } finally {
+            faulty.closeGate_.countDown();
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testTheCleanupOfAConnectionKeepsTheNewerRegistrationOfItsThread() {
+        var faulty = new Faulty("newerregistration");
+        var pooled = faulty.datasource(2);
+        var pool = pooled.getPool();
+        try {
+            var old_connection = pooled.getConnection();
+            assertTrue(old_connection.beginTransaction());
+            var newer_connection = pooled.createConnection();
+            pool.registerThreadConnection(Thread.currentThread(), newer_connection);
+
+            old_connection.cleanup();
+            assertSame(newer_connection, pooled.getConnection());
+            newer_connection.cleanup();
+        } finally {
+            pool.cleanup();
+        }
+    }
+
+    @Test
+    void testAConnectionThatWasCleanedUpIsntRegisteredToAThread() {
+        var faulty = new Faulty("cleanedupregistration");
+        var pooled = faulty.datasource(2);
+        var pool = pooled.getPool();
+        try {
+            var connection = pooled.createConnection();
+            connection.cleanup();
+            pool.registerThreadConnection(Thread.currentThread(), connection);
+            assertFalse(pool.hasThreadConnection(Thread.currentThread()));
+        } finally {
+            pool.cleanup();
+        }
+    }
+
+    @Test
+    void testThreadsThatWaitForThePoolGoOnWhenItsSizeBecomesZero()
+    throws Exception {
+        var faulty = new Faulty("poolsizezero");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(1);
+        pooled.setPoolWaitTimeout(0);
+        var manager = new DbQueryManager(pooled);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var held = new DbConnection[1];
+            var holder = holdALentConnection(manager, held, release, null);
+
+            var result = new Object[1];
+            var waiter = startDaemon(() -> {
+                try {
+                    result[0] = manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest"));
+                } catch (Throwable e) {
+                    result[0] = e;
+                }
+            });
+            awaitWaiting(waiter);
+            pooled.setPoolSize(0);
+            waiter.join(2_000);
+            assertFalse(waiter.isAlive(), "the waiting thread kept waiting for a pool that's gone");
+            assertEquals(1, result[0]);
+            release.countDown();
+            holder.join(5_000);
+        } finally {
+            release.countDown();
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testChangingThePoolSizeDoesntHoldThePoolWhileItsConnectionsClose()
+    throws Exception {
+        var faulty = new Faulty("poolsizecleanup");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var held = new DbConnection[1];
+            var holder = holdALentConnection(manager, held, release, null);
+
+            // closing the held connection's open statement waits for the
+            // database
+            var resizer = startDaemon(() -> {
+                faulty.slowCloser_ = Thread.currentThread();
+                pooled.setPoolSize(3);
+            });
+            awaitWaiting(resizer);
+
+            var checker = startDaemon(() -> pooled.getPool().hasThreadConnection(Thread.currentThread()));
+            checker.join(1_000);
+            var finished = !checker.isAlive();
+
+            faulty.closeGate_.countDown();
+            release.countDown();
+            resizer.join(5_000);
+            holder.join(5_000);
+            assertTrue(finished, "the pool was held while a connection closed");
+        } finally {
+            faulty.closeGate_.countDown();
+            release.countDown();
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testAConnectionOpenedForAnotherThreadWakesTheThreadsThatWait()
+    throws Exception {
+        var faulty = new Faulty("unkeptopenwakes");
+        var setup = new DbQueryManager(faulty.datasource(0));
+        setup.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        setup.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        var pooled = faulty.datasource(1);
+        pooled.setPoolWaitTimeout(5_000);
+        var manager = new DbQueryManager(pooled);
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try {
+            faulty.connectGate_ = gate;
+            var opener = startDaemon(pooled::getConnection);
+            awaitWaiting(opener);
+            faulty.connectGate_ = null;
+
+            var result = new Object[1];
+            var waiter = startDaemon(() -> {
+                try {
+                    result[0] = manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest"));
+                } catch (Throwable e) {
+                    result[0] = e;
+                }
+            });
+            awaitWaiting(waiter);
+            gate.countDown();
+            opener.join(5_000);
+            waiter.join(1_000);
+            assertFalse(waiter.isAlive(), "the waiting thread didn't learn about the connection that was opened");
+            assertEquals(1, result[0]);
+        } finally {
+            faulty.connectGate_ = null;
+            gate.countDown();
+            pooled.getPool().cleanup();
+            setup.executeUpdate("DROP TABLE tbltest");
+        }
+    }
+
+    @Test
+    void testARefusedConnectIsReportedAtOnceWhileAnotherThreadConnects()
+    throws Exception {
+        var faulty = new Faulty("refusedwhileconnecting");
+        var pooled = faulty.datasource(2);
+        pooled.setPoolWaitTimeout(5_000);
+        var manager = new DbQueryManager(pooled);
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try {
+            faulty.connectGate_ = gate;
+            var connecting = startDaemon(() -> {
+                try {
+                    pooled.getConnection();
+                } catch (DatabaseException ignored) {
+                }
+            });
+            awaitWaiting(connecting);
+            faulty.connectGate_ = null;
+
+            faulty.refuse_ = true;
+            var started = System.nanoTime();
+            assertThrows(DatabaseException.class, () -> manager.executeUpdate("CREATE TABLE tbltest (id INTEGER)"));
+            var took = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(took < 1_000, "the refused connect was reported after " + took + " ms");
+            gate.countDown();
+            connecting.join(5_000);
+        } finally {
+            faulty.refuse_ = false;
+            faulty.connectGate_ = null;
+            gate.countDown();
+            pooled.getPool().cleanup();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void throwUndeclared(Throwable e)
+    throws T {
+        throw (T) e;
+    }
+
+    @Test
+    void testAnUndeclaredCheckedExceptionRollsTheTransactionBack()
+    throws Exception {
+        var faulty = new Faulty("undeclaredchecked");
+        var pooled = faulty.datasource(1);
+        pooled.setPoolWaitTimeout(300);
+        var manager = new DbQueryManager(pooled);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            var thrown = assertThrows(java.io.IOException.class, () -> manager.inTransaction(() -> {
+                manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+                throwUndeclared(new java.io.IOException("undeclared"));
+            }));
+            assertEquals("undeclared", thrown.getMessage());
+            assertFalse(pooled.getPool().hasThreadConnection(Thread.currentThread()));
+
+            var count = new Object[1];
+            var other = startDaemon(() -> {
+                try {
+                    count[0] = manager.executeGetFirstInt(new Select(pooled).field("count(*)").from("tbltest"));
+                } catch (Throwable e) {
+                    count[0] = e;
+                }
+            });
+            other.join(5_000);
+            assertEquals(0, count[0]);
+        } finally {
+            manager.executeUpdate("DROP TABLE tbltest");
+            pooled.getPool().cleanup();
+        }
+    }
+
+    @Test
+    void testACleanupClosesTheConnectionWhenTheDriverFailsBeforeThat()
+    throws Exception {
+        var faulty = new Faulty("cleanupunchecked");
+        var pooled = faulty.datasource(1);
+        try {
+            var connection = pooled.getConnection();
+            connection.createStatement();
+            faulty.uncheckedStatementClose_ = true;
+            try {
+                pooled.getPool().recreateConnection(connection);
+            } catch (RuntimeException ignored) {
+            }
+            assertEquals(1, faulty.jdbc_.size());
+            assertTrue(faulty.jdbc_.get(0).isClosed());
+        } finally {
+            faulty.uncheckedStatementClose_ = false;
+            pooled.getPool().cleanup();
+        }
+    }
+
+    @Test
+    void testATransactionThatCantBeginClosesItsConnectionWithoutAPool() {
+        var faulty = new Faulty("unpooledrefusedisolation");
+        var unpooled = faulty.datasource(0);
+        var manager = new DbQueryManager(unpooled);
+        for (var i = 0; i < 3; i++) {
+            assertThrows(DatabaseException.class, () -> manager.inTransaction(new DbTransactionUserWithoutResult<>() {
+                public int getTransactionIsolation() {
+                    return 12345;
+                }
+
+                public void useTransactionWithoutResult() {
+                }
+            }));
+        }
+        assertFalse(faulty.jdbc_.isEmpty());
+        for (var connection : faulty.jdbc_) {
+            assertDoesNotThrow(() -> assertTrue(connection.isClosed()));
+        }
+    }
+
+    @Test
+    void testThePoolsCleanupClosesEveryConnectionWhenTheDriverFailsOnOne()
+    throws Exception {
+        var faulty = new Faulty("poolcleanupunchecked");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        try {
+            manager.reserveConnection(new DbConnectionUser<>() {
+                public Object useConnection(DbConnection connection) {
+                    connection.createStatement();
+                    var other = startDaemon(() -> pooled.getConnection().createStatement());
+                    try {
+                        other.join(5_000);
+                    } catch (InterruptedException e) {
+                        throw new RuntimeException(e);
+                    }
+                    return null;
+                }
+            });
+            assertEquals(2, faulty.jdbc_.size());
+            faulty.uncheckedStatementClose_ = true;
+            try {
+                pooled.getPool().cleanup();
+            } catch (RuntimeException ignored) {
+            }
+            assertTrue(faulty.jdbc_.get(0).isClosed());
+            assertTrue(faulty.jdbc_.get(1).isClosed());
+        } finally {
+            faulty.uncheckedStatementClose_ = false;
+            pooled.getPool().cleanup();
+        }
+    }
+
+    @Test
+    void testAStatementIsntHeldWhileItsTransactionRollsBack()
+    throws Exception {
+        var faulty = new Faulty("statementrollback");
+        var pooled = faulty.datasource(1);
+        var statement = new DbStatement[1];
+        var prepared = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var worker = startDaemon(() -> {
+                faulty.slowRollbacker_ = Thread.currentThread();
+                var connection = pooled.getConnection();
+                connection.beginTransaction();
+                statement[0] = connection.createStatement();
+                prepared.countDown();
+                try {
+                    statement[0].executeQuery("SELECT * FROM tblnotthere");
+                } catch (DatabaseException ignored) {
+                }
+                connection.rollback();
+            });
+            assertTrue(prepared.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            awaitWaiting(worker);
+
+            var other = startDaemon(() -> {
+                synchronized (statement[0]) {
+                    statement[0].hashCode();
+                }
+            });
+            other.join(1_000);
+            var finished = !other.isAlive();
+            faulty.rollbackGate_.countDown();
+            worker.join(5_000);
+            assertTrue(finished, "the statement was held while its transaction rolled back");
+        } finally {
+            faulty.rollbackGate_.countDown();
+            pooled.getPool().cleanup();
+        }
+    }
+
+    // before JDK 24 a virtual thread inside a synchronized block keeps its
+    // carrier while it waits, so a pool that's held by a thread which let go
+    // of its carrier hangs once those waiters hold every carrier
+    @Test
+    void testVirtualThreadsThatCallFromSynchronizedCodeAllGetAConnection()
+    throws Exception {
+        java.lang.reflect.Method start;
+        Object builder;
+        try {
+            builder = Thread.class.getMethod("ofVirtual").invoke(null);
+            start = Class.forName("java.lang.Thread$Builder").getMethod("start", Runnable.class);
+        } catch (ReflectiveOperationException | UnsupportedOperationException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "no virtual threads");
+            return;
+        }
+
+        var faulty = new Faulty("virtualthreads");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+        pooled.getPool().cleanup();
+        faulty.connectDelay_ = 200;
+        var all_finished = false;
+        try {
+            var count = Runtime.getRuntime().availableProcessors() * 2 + 2;
+            var finished = new java.util.concurrent.CountDownLatch(count);
+            var done = new java.util.concurrent.atomic.AtomicInteger();
+            var failure = new java.util.concurrent.atomic.AtomicReference<Exception>();
+            for (var i = 0; i < count; i++) {
+                var first = 0 == i;
+                start.invoke(builder, (Runnable) () -> {
+                    try {
+                        if (first) {
+                            manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest"));
+                        } else {
+                            Thread.sleep(20);
+                            synchronized (new Object()) {
+                                manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest"));
+                            }
+                        }
+                        done.incrementAndGet();
+                    } catch (Exception e) {
+                        failure.compareAndSet(null, e);
+                    } finally {
+                        finished.countDown();
+                    }
+                });
+            }
+            all_finished = finished.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(all_finished, "the virtual threads hang");
+            assertNull(failure.get());
+            assertEquals(count, done.get());
+        } finally {
+            faulty.connectDelay_ = 0;
+            // a pool that hangs can't be cleaned up
+            if (all_finished) {
+                manager.executeUpdate("DROP TABLE tbltest");
+                pooled.getPool().cleanup();
+            }
+        }
+    }
+
+    @Test
+    void testARawTransactionThatBeginsInACallbackKeepsItsConnection()
+    throws Exception {
+        var faulty = new Faulty("rawtransactionincallback");
+        var pooled = faulty.datasource(2);
+        var manager = new DbQueryManager(pooled);
+        manager.executeUpdate("CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))");
+        try {
+            manager.executeUpdate("INSERT INTO tbltest VALUES (1, 'one')");
+            // both connections are opened, so that another free one is there
+            var other = new DbConnection[1];
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var holder = holdALentConnection(manager, other, release, null);
+            assertEquals(1, manager.executeGetFirstInt(new Select(pooled).field("id").from("tbltest")));
+            release.countDown();
+            holder.join(5_000);
+
+            var transaction = new DbConnection[1];
+            manager.executeFetchFirst(new Select(pooled).from("tbltest"), new DbRowProcessor() {
+                public boolean processRow(ResultSet resultSet) {
+                    transaction[0] = pooled.getConnection();
+                    assertTrue(transaction[0].beginTransaction());
+                    return false;
+                }
+            });
+            manager.executeUpdate("INSERT INTO tbltest VALUES (2, 'two')");
+            assertTrue(transaction[0].rollback());
+            assertFalse(pooled.getPool().hasThreadConnection(Thread.currentThread()));
+            assertEquals(1, manager.executeGetFirstInt(new Select(pooled).field("count(*)").from("tbltest")));
+        } finally {
+            manager.executeUpdate("DROP TABLE tbltest");
+            pooled.getPool().cleanup();
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
     void testTransactionUserIsolationRestored(Datasource datasource) {
         final var manager = new DbQueryManager(datasource);
         var create = "CREATE TABLE tbltest (id INTEGER, stringcol VARCHAR(255))";
@@ -389,6 +2019,22 @@ public class TestDbQueryManager {
 
     @ParameterizedTest
     @ArgumentsSource(TestDatasources.class)
+    void testARefusedIsolationLevelLeavesTheConnectionWorking(Datasource datasource) {
+        var manager = new DbQueryManager(datasource);
+        manager.reserveConnection(new DbConnectionUser<>() {
+            public Object useConnection(DbConnection connection) {
+                assertThrows(DatabaseException.class, () -> connection.setTransactionIsolation(12345));
+                assertFalse(connection.isCleanedUp());
+                connection.getTransactionIsolation();
+                connection.getMetaData();
+                assertFalse(connection.isCleanedUp());
+                return null;
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
     void testNestedTransactionDoesntWaitForAnotherThread(Datasource datasource)
     throws Exception {
         // a single connection, which the outer transaction holds while the
@@ -407,7 +2053,7 @@ public class TestDbQueryManager {
         var outer = new Thread(() -> manager.inTransaction(() -> {
             other.start();
             var deadline = System.currentTimeMillis() + 5000;
-            while (other.getState() != Thread.State.WAITING && System.currentTimeMillis() < deadline) {
+            while (!isWaiting(other) && System.currentTimeMillis() < deadline) {
                 Thread.onSpinWait();
             }
             manager.inTransaction(() -> nested.set(true));
@@ -3847,7 +5493,7 @@ public class TestDbQueryManager {
                 public DbConnection useConnection(DbConnection connection) {
                     thread.start();
                     var deadline = System.currentTimeMillis() + 5000;
-                    while (thread.getState() != Thread.State.WAITING && System.currentTimeMillis() < deadline) {
+                    while (!isWaiting(thread) && System.currentTimeMillis() < deadline) {
                         Thread.onSpinWait();
                     }
                     assertNull(other.get(), "another thread got the reserved connection");

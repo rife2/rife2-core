@@ -1582,4 +1582,138 @@ public class TestTemplateFactory {
             }
         }
     }
+
+    @Test
+    void testTemplatesWithShortNamesAreGenerated()
+    throws Exception {
+        var directory = java.nio.file.Files.createTempDirectory("templateshortnames").toFile();
+        try {
+            var resources = new MemoryResources();
+            resources.addResource("a.txt", "one");
+            resources.addResource("ab.txt", "two");
+            var factory = new TemplateFactory(TemplateConfig.TXT, resources, "shortnames", "text/txt", ".txt", null, null, null, null, null);
+            factory.generateTemplate("a", null, directory.getAbsolutePath());
+            factory.generateTemplate("ab", null, directory.getAbsolutePath());
+            try (var files = java.nio.file.Files.walk(directory.toPath())) {
+                assertEquals(List.of("a.class", "ab.class"), files
+                    .map(path -> path.getFileName().toString())
+                    .filter(name -> name.endsWith(".class") || name.endsWith(".tmp"))
+                    .sorted().toList());
+            }
+        } finally {
+            FileUtils.deleteDirectory(directory);
+        }
+    }
+
+    @Test
+    void testAGeneratedTemplateClassIsNeverReadHalfWritten()
+    throws Exception {
+        var directory = java.nio.file.Files.createTempDirectory("templategeneration").toFile();
+        try {
+            var factory = TemplateFactory.HTML;
+            factory.generateTemplate("noblocks_in", null, directory.getAbsolutePath());
+            java.nio.file.Path class_file;
+            try (var files = java.nio.file.Files.walk(directory.toPath())) {
+                class_file = files.filter(path -> path.toString().endsWith(".class")).findFirst().orElseThrow();
+            }
+            var length = java.nio.file.Files.size(class_file);
+
+            var done = new java.util.concurrent.atomic.AtomicBoolean();
+            var partial = new java.util.concurrent.atomic.AtomicInteger();
+            var reader = new Thread(() -> {
+                while (!done.get()) {
+                    try {
+                        if (java.nio.file.Files.readAllBytes(class_file).length != length) {
+                            partial.incrementAndGet();
+                        }
+                    } catch (IOException e) {
+                        partial.incrementAndGet();
+                    }
+                }
+            });
+            reader.start();
+            try {
+                for (var i = 0; i < 500; i++) {
+                    factory.generateTemplate("noblocks_in", null, directory.getAbsolutePath());
+                }
+            } finally {
+                done.set(true);
+                reader.join();
+            }
+            assertEquals(0, partial.get());
+        } finally {
+            FileUtils.deleteDirectory(directory);
+        }
+    }
+
+    @Test
+    void testADatabaseTemplateIsCheckedWhileThreadsHoldingConnectionsAskForIt()
+    throws Exception {
+        assertTemplatesFromTheDatabaseDontWaitForEachOther("tpllockloaded", true);
+    }
+
+    @Test
+    void testADatabaseTemplateIsCompiledWhileThreadsHoldingConnectionsAskForIt()
+    throws Exception {
+        assertTemplatesFromTheDatabaseDontWaitForEachOther("tpllockfirst", false);
+    }
+
+    // every connection is held by a thread that asks for the template while
+    // another thread reads it from the database
+    private void assertTemplatesFromTheDatabaseDontWaitForEachOther(String name, boolean loadFirst)
+    throws Exception {
+        var datasource = new Datasource("org.h2.Driver", "jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1", "sa", "", 2);
+        datasource.setPoolWaitTimeout(3000);
+        var resources = DatabaseResourcesFactory.instance(datasource);
+        resources.install();
+        try {
+            resources.addResource(name + ".txt", "hello {{v value1/}}");
+            var factory = new TemplateFactory(TemplateConfig.TXT, resources, name, "text/txt", ".txt", null, null, null, null, null);
+            if (loadFirst) {
+                factory.get(name);
+            }
+
+            var manager = new DbQueryManager(datasource);
+            var holding = new java.util.concurrent.CountDownLatch(2);
+            var errors = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+            var reader = new Thread(() -> {
+                try {
+                    holding.await();
+                    factory.get(name);
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+            var holders = new ArrayList<Thread>();
+            for (var i = 0; i < 2; i++) {
+                holders.add(new Thread(() -> {
+                    try {
+                        manager.inTransaction(() -> {
+                            holding.countDown();
+                            var deadline = System.currentTimeMillis() + 5000;
+                            while (reader.getState() != Thread.State.TIMED_WAITING && System.currentTimeMillis() < deadline) {
+                                Thread.onSpinWait();
+                            }
+                            factory.get(name);
+                        });
+                    } catch (Throwable e) {
+                        errors.add(e);
+                    }
+                }));
+            }
+            var start = System.currentTimeMillis();
+            reader.start();
+            holders.forEach(Thread::start);
+            reader.join(10000);
+            for (var holder : holders) {
+                holder.join(10000);
+            }
+
+            assertTrue(errors.isEmpty(), errors.toString());
+            assertTrue(System.currentTimeMillis() - start < 2000, "the threads waited for each other until the pool's time limit");
+        } finally {
+            resources.remove();
+            datasource.cleanup();
+        }
+    }
 }

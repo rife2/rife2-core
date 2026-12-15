@@ -1680,6 +1680,9 @@ public class TestTemplateFactory {
             var holding = new java.util.concurrent.CountDownLatch(2);
             var errors = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
             var unseen = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+            // the reader waits only until the first holder goes on, so a
+            // holder that isn't running then never sees it wait
+            var seen = new java.util.concurrent.atomic.AtomicBoolean();
             var reader = new Thread(() -> {
                 try {
                     holding.await();
@@ -1695,10 +1698,13 @@ public class TestTemplateFactory {
                         manager.inTransaction(() -> {
                             holding.countDown();
                             var deadline = System.currentTimeMillis() + 5000;
-                            while (reader.getState() != Thread.State.TIMED_WAITING && System.currentTimeMillis() < deadline) {
+                            while (!seen.get() && System.currentTimeMillis() < deadline) {
+                                if (reader.getState() == Thread.State.TIMED_WAITING) {
+                                    seen.set(true);
+                                }
                                 Thread.onSpinWait();
                             }
-                            if (reader.getState() != Thread.State.TIMED_WAITING) {
+                            if (!seen.get()) {
                                 var trace = new StringBuilder(reader.getState().toString());
                                 for (var element : reader.getStackTrace()) {
                                     trace.append("\n\tat ").append(element);

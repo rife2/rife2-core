@@ -5871,4 +5871,48 @@ public class TestDbQueryManager {
             return false;
         }
     }
+
+    @Test
+    void testAConnectionThatTheDriverClosedAfterAnErrorIsReplaced()
+    throws Exception {
+        var url = "jdbc:derby:memory:closedbydriver;create=true";
+        var datasource = new Datasource("org.apache.derby.jdbc.EmbeddedDriver", url, "", "", 1);
+        var manager = new DbQueryManager(datasource);
+        manager.executeUpdate("CREATE TABLE closedbydriver (id INT PRIMARY KEY, v INT)");
+        manager.executeUpdate("INSERT INTO closedbydriver VALUES (1, 0)");
+        // the lock is held outside the pool, so its only connection is the one that waits
+        try (var holder = java.sql.DriverManager.getConnection(url)) {
+            holder.setAutoCommit(false);
+            try (var statement = holder.createStatement()) {
+                statement.executeUpdate("UPDATE closedbydriver SET v = 1 WHERE id = 1");
+            }
+            var error = new Throwable[1];
+            var waiter = new Thread(() -> {
+                try {
+                    manager.executeUpdate("UPDATE closedbydriver SET v = 2 WHERE id = 1");
+                } catch (Throwable e) {
+                    error[0] = e;
+                }
+            });
+            waiter.start();
+            for (var i = 0; i < 500 && waiter.getState() != Thread.State.TIMED_WAITING && waiter.getState() != Thread.State.WAITING; i++) {
+                Thread.sleep(10);
+            }
+            // Derby closes the connection of a thread that's interrupted while it waits for a lock
+            waiter.interrupt();
+            waiter.join(10_000);
+            assertInstanceOf(DatabaseException.class, error[0]);
+            holder.rollback();
+        }
+        try {
+            assertEquals(0, manager.executeGetFirstInt(new Select(datasource).from("closedbydriver").field("v").where("id", "=", 1)));
+        } finally {
+            datasource.cleanup();
+            try {
+                java.sql.DriverManager.getConnection("jdbc:derby:memory:closedbydriver;drop=true");
+            } catch (java.sql.SQLException ignored) {
+                // Derby reports a dropped database with an exception
+            }
+        }
+    }
 }

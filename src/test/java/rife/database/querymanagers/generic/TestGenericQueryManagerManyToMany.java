@@ -421,4 +421,38 @@ public class TestGenericQueryManagerManyToMany {
             tearDown();
         }
     }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testARestoredInstanceKeepsItsRelationshipsWhenSavedAgain(Datasource datasource) {
+        setup(datasource);
+        try {
+            var bean = new MMFirstBean();
+            bean.setFirstString("first");
+            var second_beans = new ArrayList<MMSecondBean>();
+            for (var name : new String[]{"A", "B"}) {
+                var second = new MMSecondBean();
+                second.setSecondString(name);
+                second_beans.add(second);
+            }
+            bean.setSecondBeans(second_beans);
+            var id = firstManager_.save(bean);
+
+            // the collection of a restored instance is only read when it's
+            // used, so saving it again without touching it keeps it
+            var restored = firstManager_.restore(id);
+            restored.setFirstString("changed");
+            firstManager_.save(restored);
+            assertEquals(2, firstManager_.restore(id).getSecondBeans().size());
+
+            // and the same from the other side of the relationship
+            var second = secondManager_.restore(second_beans.get(0).getIdentifier());
+            second.setSecondString("A changed");
+            secondManager_.save(second);
+            assertEquals(1, secondManager_.restore(second.getIdentifier()).getFirstBeans().size());
+            assertEquals(2, firstManager_.restore(id).getSecondBeans().size());
+        } finally {
+            tearDown();
+        }
+    }
 }

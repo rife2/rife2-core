@@ -583,17 +583,21 @@ public abstract class AbstractGenericQueryManager<BeanType> extends DbQueryManag
                 final var main_identify_column = main_manager.getIdentifierColumn();
                 final var main_join_column = generateManyToOneJoinColumnName(ConstrainedUtils.getConstrainedInstance(declaration.getMainType()), declaration.getMainProperty(), declaration.getMainDeclaration());
 
+                // a restored collection is read lazily, from the links that
+                // are about to be cleared, so it's read before that
+                Collection value_collection = null;
+                if (value != null) {
+                    ensureSupportedManyToOneAssociationPropertyValueType(baseClass_, property_name, value);
+                    value_collection = new ArrayList<>((Collection) value);
+                }
+
                 var clear_previous_mappings = new Update(getDatasource())
                     .table(main_table)
                     .fieldCustom(main_join_column, "NULL")
                     .where(main_join_column, "=", objectId);
                 executeUpdate(clear_previous_mappings);
 
-                if (value != null) {
-                    ensureSupportedManyToOneAssociationPropertyValueType(baseClass_, property_name, value);
-
-                    var value_collection = (Collection) value;
-
+                if (value_collection != null) {
                     var update_mapping = new Update(getDatasource())
                         .table(main_table)
                         .fieldParameter(main_join_column)
@@ -647,6 +651,14 @@ public abstract class AbstractGenericQueryManager<BeanType> extends DbQueryManag
                 // obtain the property value
                 var value = values.get(property_name);
 
+                // a restored collection is read lazily, from the mappings
+                // that are about to be deleted, so it's read before that
+                Collection value_collection = null;
+                if (value != null) {
+                    ensureSupportedManyToManyPropertyValueType(baseClass_, property_name, value);
+                    value_collection = new ArrayList<>((Collection) value);
+                }
+
                 // create the delete statement to remove all the possible previous
                 // mappings in the join table for this primary key ID
                 var delete_previous_mappings = new Delete(getDatasource())
@@ -654,11 +666,7 @@ public abstract class AbstractGenericQueryManager<BeanType> extends DbQueryManag
                     .where(column1_name, "=", objectId);
                 executeUpdate(delete_previous_mappings);
 
-                if (value != null) {
-                    ensureSupportedManyToManyPropertyValueType(baseClass_, property_name, value);
-
-                    var value_collection = (Collection) value;
-
+                if (value_collection != null) {
                     var insert_mapping = new Insert(getDatasource())
                         .into(join_table)
                         .fieldParameter(column1_name)

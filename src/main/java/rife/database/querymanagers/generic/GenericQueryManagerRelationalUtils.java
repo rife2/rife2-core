@@ -268,7 +268,7 @@ public abstract class GenericQueryManagerRelationalUtils {
                             declaration.setAssociationType(associated_class);
                         }
 
-                        return false;
+                        return true;
                     });
                 } catch (BeanUtilsException e) {
                     throw new DatabaseException(e);
@@ -347,7 +347,7 @@ public abstract class GenericQueryManagerRelationalUtils {
                                 .mainDeclaration(main_entry.getValue());
                         }
 
-                        return false;
+                        return true;
                     });
                 } catch (BeanUtilsException e) {
                     throw new DatabaseException(e);

@@ -455,4 +455,36 @@ public class TestGenericQueryManagerManyToMany {
             tearDown();
         }
     }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testEveryRelationshipOfABeanFindsItsClass(Datasource datasource) {
+        var books = GenericQueryManagerFactory.instance(datasource, rifetestmodels.MMBook.class);
+        var plants = GenericQueryManagerFactory.instance(datasource, rifetestmodels.MMPlant.class);
+        var shelves = GenericQueryManagerFactory.instance(datasource, rifetestmodels.MMShelf.class);
+        books.install();
+        plants.install();
+        shelves.install();
+        try {
+            var book = new rifetestmodels.MMBook();
+            book.setName("Dune");
+            books.save(book);
+            var plant = new rifetestmodels.MMPlant();
+            plant.setName("Fern");
+            plants.save(plant);
+            var shelf = new rifetestmodels.MMShelf();
+            shelf.setName("Living room");
+            shelf.setBooks(new ArrayList<>(java.util.List.of(book)));
+            shelf.setPlants(new ArrayList<>(java.util.List.of(plant)));
+            shelves.save(shelf);
+
+            var restored = shelves.restore(shelf.getId());
+            assertEquals(book.getId(), restored.getBooks().get(0).getId());
+            assertEquals(plant.getId(), restored.getPlants().get(0).getId());
+        } finally {
+            shelves.remove();
+            plants.remove();
+            books.remove();
+        }
+    }
 }

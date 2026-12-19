@@ -105,4 +105,25 @@ public class TestGenericQueryManagerBinary {
             tearDown(manager);
         }
     }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testSaveRestoreNullBinary(Datasource datasource) {
+        var manager = setup(datasource);
+        try {
+            var bean = new BinaryBean();
+            var id = manager.save(bean);
+            assertNull(manager.restore(id).getTheBytes());
+
+            bean.setTheBytes(new byte[]{1, 2, 3});
+            manager.save(bean);
+            assertArrayEquals(new byte[]{1, 2, 3}, manager.restore(id).getTheBytes());
+
+            bean.setTheBytes(null);
+            manager.save(bean);
+            assertNull(manager.restore(id).getTheBytes());
+        } finally {
+            tearDown(manager);
+        }
+    }
 }

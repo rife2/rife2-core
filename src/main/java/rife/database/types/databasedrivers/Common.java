@@ -345,11 +345,9 @@ public abstract class Common implements SqlConversion {
                 statement.setBigDecimal(parameterIndex, (BigDecimal) value);
             }
         } else if (targetType == byte[].class) {
-            if (null == value) {
-                statement.setNull(parameterIndex, Types.ARRAY);
-            } else {
-                statement.setBytes(parameterIndex, (byte[]) value);
-            }
+            // a null through setBytes is typed by the driver after the
+            // column, Derby refuses the type of any other way
+            statement.setBytes(parameterIndex, (byte[]) value);
         } else if (targetType.isEnum()) {
             if (null == value) {
                 statement.setNull(parameterIndex, Types.VARCHAR);

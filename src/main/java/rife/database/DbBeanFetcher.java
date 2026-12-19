@@ -212,8 +212,10 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
                     throw e2;
                 }
 
-                // the sql conversion couldn't create a typed value
-                if (null == typed_object) {
+                // the sql conversion couldn't create a typed value, while a
+                // null byte[] is already final and Derby can't read its
+                // column a second time
+                if (null == typed_object && property.getPropertyType() != byte[].class) {
                     // check if the object returned by the result set is of the same type hierarchy as the property type
                     var column_value = resultSet.getObject(columnIndex);
                     if (column_value != null &&

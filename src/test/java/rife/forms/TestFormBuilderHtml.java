@@ -1222,6 +1222,21 @@ public class TestFormBuilderHtml {
     }
 
     @Test
+    void testGenerateFieldTextareaKeepsALeadingLineBreak() {
+        var builder = new FormBuilderHtml();
+        var template = TemplateFactory.HTML.get("formbuilder_fields");
+
+        var set_values = builder.generateField(template, new ConstrainedProperty("anothercomment"), new String[]{"\nafter a line break"}, null);
+        assertEquals(1, set_values.size());
+        assertTrue(template.getContent().contains("<textarea name=\"anothercomment\">\n\nafter a line break</textarea>"), template.getContent());
+        template.removeValue(set_values.iterator().next());
+
+        set_values = builder.generateField(template, new ConstrainedProperty("anothercomment"), new String[]{"\r\nafter a line break"}, null);
+        assertTrue(template.getContent().contains("<textarea name=\"anothercomment\">\n\r\nafter a line break</textarea>"), template.getContent());
+        template.removeValue(set_values.iterator().next());
+    }
+
+    @Test
     void testGenerateFieldTextareaWithoutDefault() {
         var builder = new FormBuilderHtml();
         Collection<String> set_values;

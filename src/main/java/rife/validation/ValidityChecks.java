@@ -62,6 +62,9 @@ public abstract class ValidityChecks {
             return checkNotEmpty((Float) value);
         } else if (value instanceof Double) {
             return checkNotEmpty((Double) value);
+        } else if (value instanceof byte[] bytes) {
+            // the content of a file, which is empty when it holds no bytes
+            return bytes.length > 0;
         } else if (value.getClass().isArray()) {
             for (int i = 0; i < Array.getLength(value); i++) {
                 if (!checkNotEmpty(Array.get(value, i))) {

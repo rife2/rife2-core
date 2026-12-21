@@ -38,6 +38,11 @@ public class ValidationRuleLimitedLength extends PropertyValidationRule {
             return true;
         }
 
+        // the content of a file is limited by its size in bytes
+        if (value instanceof byte[] bytes) {
+            return !(min_ > 0 && bytes.length < min_) && !(max_ >= 0 && bytes.length > max_);
+        }
+
         ConstrainedProperty constrained_property = ConstrainedUtils.getConstrainedProperty(getBean(), getPropertyName());
         if (value.getClass().isArray()) {
             int length = Array.getLength(value);

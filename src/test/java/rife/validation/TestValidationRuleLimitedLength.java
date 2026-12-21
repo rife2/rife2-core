@@ -48,6 +48,31 @@ public class TestValidationRuleLimitedLength {
         assertFalse(rule.validate());
     }
 
+    public static class Content {
+        private byte[] content_ = null;
+
+        public Content(byte[] content) {
+            content_ = content;
+        }
+
+        public void setContent(byte[] content) {
+            content_ = content;
+        }
+
+        public byte[] getContent() {
+            return content_;
+        }
+    }
+
+    @Test
+    @Timeout(5)
+    void testBytesAreLimitedByTheirSize() {
+        assertTrue(new ValidationRuleLimitedLength("content", 1, 3).setBean(new Content(new byte[]{100, 101, 102})).validate());
+        assertFalse(new ValidationRuleLimitedLength("content", 1, 2).setBean(new Content(new byte[]{1, 2, 3})).validate());
+        assertFalse(new ValidationRuleLimitedLength("content", 2, 4).setBean(new Content(new byte[]{1})).validate());
+        assertTrue(new ValidationRuleLimitedLength("content", 0, 50_000_000).setBean(new Content(new byte[50_000_000])).validate());
+    }
+
     @Test
     void testUnknownProperty() {
         Bean bean = new Bean("123456");

@@ -437,7 +437,14 @@ public abstract class AbstractFormBuilder implements FormBuilder {
             // set in the ConstrainedProperty
             if (setValue &&
                 value != null) {
-                builderTemplate.setValue(getIdValue(), value);
+                // a browser drops a line break that directly follows the
+                // start tag of a textarea
+                if (PREFIX_FORM_TEXTAREA.equals(prefix) && !valueAsAttribute &&
+                    (value.startsWith("\n") || value.startsWith("\r"))) {
+                    builderTemplate.setValue(getIdValue(), "\n" + value);
+                } else {
+                    builderTemplate.setValue(getIdValue(), value);
+                }
                 if (valueAsAttribute) {
                     builderTemplate.appendBlock(getIdAttributes(), getIdValue());
                 }

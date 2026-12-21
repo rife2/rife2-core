@@ -28,6 +28,9 @@ public class TestValidityChecks {
         // a StringBuilder or StringBuffer holds text too
         assertTrue(ValidityChecks.checkNotEmpty((Object) new StringBuilder("ok")));
         assertFalse(ValidityChecks.checkNotEmpty((Object) new StringBuilder()));
+        // the content of a file holds bytes whatever their values
+        assertTrue(ValidityChecks.checkNotEmpty((Object) new byte[]{1, 0, 2}));
+        assertFalse(ValidityChecks.checkNotEmpty((Object) new byte[0]));
         assertTrue(ValidityChecks.checkNotEmpty((Object) new StringBuffer("ok")));
         assertFalse(ValidityChecks.checkNotEmpty((Object) new StringBuffer()));
     }

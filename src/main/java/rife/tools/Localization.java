@@ -7,6 +7,7 @@ package rife.tools;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 import rife.config.RifeConfig;
 import rife.resources.ResourceFinderClasspath;
@@ -14,15 +15,29 @@ import rife.resources.exceptions.ResourceFinderErrorException;
 
 import java.io.IOException;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.text.MessageFormat;
 import java.util.regex.Pattern;
 
 public class Localization {
     public static final Pattern URL_PATTERN = Pattern.compile("(?:\\s*(\\w+):((?!//)[^,]+)\\s*)|(?:\\s*([^,]+)\\s*)");
 
-    private static final HashMap<String, ResourceBundle> resourceBundlesOpened_ = new HashMap<>();
-    private static final HashMap<String, Long> resourceBundleModificationTimes_ = new HashMap<>();
-    private static final HashMap<String, Long> resourceBundleLastChecks_ = new HashMap<>();
+    // the files that a requested locale was found in, kept for the most
+    // recent locales only, since a request can ask for any locale at all
+    private static final int RESOURCE_BUNDLE_LOCALES_KEPT = 256;
+    private static final Map<String, FoundChain> resourceBundleChains_ = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+        protected boolean removeEldestEntry(Map.Entry<String, FoundChain> eldest) {
+            return size() > RESOURCE_BUNDLE_LOCALES_KEPT;
+        }
+    });
+    // the bundles go by the files they're read from, shared by every locale
+    // that finds the same ones
+    private static final Map<String, ResourceBundle> resourceBundlesOpened_ = new ConcurrentHashMap<>();
+    private static final Map<String, Long> resourceBundleModificationTimes_ = new ConcurrentHashMap<>();
+
+    // when the files of a requested locale were last looked for
+    private record FoundChain(String key, long checked) {
+    }
     private static volatile long resourceBundleChecksExpired_ = 0;
 
     public static String extractLocalizedUrl(String url) {
@@ -132,11 +147,9 @@ public class Localization {
                     return key;
                 }
 
-                var formatter = new MessageFormat(pattern_string);
-                var locale = resource_bundle.getLocale();
-                if (locale != null) {
-                    formatter.setLocale(locale);
-                }
+                // a locale given afterwards wouldn't reach the formats of {0,number} or {0,date}
+                var locale = holding(resource_bundle, key).getLocale();
+                var formatter = null == locale ? new MessageFormat(pattern_string) : new MessageFormat(pattern_string, locale);
                 result = formatter.format(parameters);
             }
 
@@ -144,6 +157,85 @@ public class Localization {
         } else {
             return key;
         }
+    }
+
+    /**
+     * Retrieves the text of a key from the first of several resource bundles
+     * that holds it, the way a template looks up its {@code l10n:} values.
+     * <p>This lets the bundles of an application give their own text for
+     * some of the keys of another set of bundles, with the others keeping
+     * their original text.
+     * <p>When parameters are provided, the text is formatted with
+     * {@link MessageFormat} in the locale of the text, as
+     * {@link #getTextLocale getTextLocale} gives it.
+     *
+     * @param bundles    the resource bundles, in the order that they're searched
+     * @param key        the key of the text
+     * @param parameters the parameters of the text; or {@code null} when it
+     *                   isn't formatted
+     * @return the text; or the key when none of the bundles holds it
+     * @since 1.11.0
+     */
+    public static String getString(Collection<ResourceBundle> bundles, String key, Object[] parameters) {
+        if (null == key) throw new IllegalArgumentException("key can't be null.");
+
+        if (bundles != null) {
+            for (var bundle : bundles) {
+                if (null == bundle) {
+                    continue;
+                }
+                String text;
+                try {
+                    text = bundle.getString(key);
+                } catch (MissingResourceException e) {
+                    continue;
+                }
+                if (null == parameters) {
+                    return text;
+                }
+                return new MessageFormat(text, textLocale(bundle, key)).format(parameters);
+            }
+        }
+
+        return key;
+    }
+
+    /**
+     * Retrieves the locale that the text of a key is written in, from the
+     * first of several resource bundles that holds it.
+     * <p>That's the locale of the file in the bundle's chain that holds the
+     * text, so a text that a language file leaves to its base file isn't
+     * taken to be in that language. A base file is in the default locale.
+     *
+     * @param bundles the resource bundles, in the order that they're searched
+     * @param key     the key of the text
+     * @return the locale of the text; or {@code null} when none of the
+     * bundles holds it
+     * @see #getLocale()
+     * @since 1.11.0
+     */
+    public static Locale getTextLocale(Collection<ResourceBundle> bundles, String key) {
+        if (null == key) throw new IllegalArgumentException("key can't be null.");
+
+        if (bundles != null) {
+            for (var bundle : bundles) {
+                if (bundle != null && bundle.containsKey(key)) {
+                    return textLocale(bundle, key);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static Locale textLocale(ResourceBundle bundle, String key) {
+        var locale = holding(bundle, key).getLocale();
+        return null == locale || locale.getLanguage().isEmpty() ? getLocale() : locale;
+    }
+
+    // the bundle of the chain that holds the key itself
+    private static ResourceBundle holding(ResourceBundle bundle, String key) {
+        return bundle instanceof ReloadingBundle reloading ? reloading.holding(key) : bundle;
     }
 
     public static Locale getLocale() {
@@ -209,10 +301,13 @@ public class Localization {
         resourceBundleChecksExpired_ = System.currentTimeMillis();
     }
 
+    static int resourceBundleLocalesKept() {
+        return resourceBundleChains_.size();
+    }
+
     // a check made at the moment of an expiry may have read the source just before it changed
-    private static boolean checkedRecently(Long lastCheck) {
-        return lastCheck != null &&
-               lastCheck > resourceBundleChecksExpired_ &&
+    private static boolean checkedRecently(long lastCheck) {
+        return lastCheck > resourceBundleChecksExpired_ &&
                System.currentTimeMillis() - lastCheck <= RifeConfig.global().getAutoReloadDelay();
     }
 
@@ -223,17 +318,15 @@ public class Localization {
 
             // see if the resource bundle reload is deactivated and thus fetch a previous copy without
             // looking up the resource
-            if (!RifeConfig.tools().getResourceBundleAutoReload() ||
-                checkedRecently(resourceBundleLastChecks_.get(most_detailed_candidate))) {
-                result = resourceBundlesOpened_.get(most_detailed_candidate);
+            var known_chain = resourceBundleChains_.get(most_detailed_candidate);
+            if (known_chain != null &&
+                (!RifeConfig.tools().getResourceBundleAutoReload() ||
+                 checkedRecently(known_chain.checked()))) {
+                result = resourceBundlesOpened_.get(known_chain.key());
 
                 if (result != null) {
                     return result;
                 }
-            }
-
-            if (RifeConfig.tools().getResourceBundleAutoReload()) {
-                resourceBundleLastChecks_.put(most_detailed_candidate, System.currentTimeMillis());
             }
 
             // like ResourceBundle.getBundle, the default locale is only used
@@ -256,6 +349,13 @@ public class Localization {
                 return bundle;
             }
 
+            var chain_id = new StringBuilder(basename);
+            for (var entry : chain) {
+                chain_id.append('|').append(entry instanceof URL resource ? resource.toString() : entry.getClass().getName());
+            }
+            var chain_key = chain_id.toString();
+            resourceBundleChains_.put(most_detailed_candidate, new FoundChain(chain_key, System.currentTimeMillis()));
+
             long modification_time = -1;
             if (RifeConfig.tools().getResourceBundleAutoReload()) {
                 for (var entry : chain) {
@@ -269,8 +369,8 @@ public class Localization {
                 }
             }
 
-            var previous_modification = resourceBundleModificationTimes_.get(most_detailed_candidate);
-            var previous_result = resourceBundlesOpened_.get(most_detailed_candidate);
+            var previous_modification = resourceBundleModificationTimes_.get(chain_key);
+            var previous_result = resourceBundlesOpened_.get(chain_key);
             if (previous_modification != null && previous_result != null &&
                 modification_time <= previous_modification) {
                 return previous_result;
@@ -282,7 +382,7 @@ public class Localization {
                     parent = bundle;
                 } else {
                     try {
-                        var bundle = new ReloadingBundle((URL) chain.get(i));
+                        var bundle = new ReloadingBundle((URL) chain.get(i), bundleLocale(basename, (URL) chain.get(i)));
                         bundle.setParentBundle(parent);
                         parent = bundle;
                     } catch (IOException e) {
@@ -292,13 +392,29 @@ public class Localization {
             }
 
             if (parent != null) {
-                resourceBundleModificationTimes_.put(most_detailed_candidate, modification_time);
-                resourceBundlesOpened_.put(most_detailed_candidate, parent);
+                resourceBundleModificationTimes_.put(chain_key, modification_time);
+                resourceBundlesOpened_.put(chain_key, parent);
             }
             result = parent;
         }
 
         return result;
+    }
+
+    // the locale that the name of a bundle's file says it's for, none for
+    // the base file
+    private static Locale bundleLocale(String basename, URL resource) {
+        var path = resource.getPath();
+        var name = URLDecoder.decode(path.substring(path.lastIndexOf('/') + 1).replace("+", "%2B"), StandardCharsets.UTF_8);
+        if (name.endsWith(".properties")) {
+            name = name.substring(0, name.length() - ".properties".length());
+        }
+        var base = basename.substring(Math.max(basename.lastIndexOf('.'), basename.lastIndexOf('/')) + 1);
+        if (!name.startsWith(base + "_")) {
+            return null;
+        }
+        var parts = name.substring(base.length() + 1).split("_", 3);
+        return new Locale(parts[0], parts.length > 1 ? parts[1] : "", parts.length > 2 ? parts[2] : "");
     }
 
     // each found bundle is the parent of the previous one, a bundle class
@@ -350,9 +466,11 @@ public class Localization {
 
 class ReloadingBundle extends ResourceBundle {
     private final Properties properties_;
+    private final Locale locale_;
 
-    ReloadingBundle(URL resource)
+    ReloadingBundle(URL resource, Locale locale)
     throws IOException {
+        locale_ = locale;
         properties_ = new Properties();
         var connection = resource.openConnection();
         connection.setUseCaches(false);
@@ -365,12 +483,23 @@ class ReloadingBundle extends ResourceBundle {
         return getProperties().get(key);
     }
 
+    public Locale getLocale() {
+        return locale_;
+    }
+
     protected Properties getProperties() {
         return properties_;
     }
 
     void setParentBundle(ResourceBundle parent) {
         setParent(parent);
+    }
+
+    ResourceBundle holding(String key) {
+        if (getProperties().containsKey(key) || null == parent) {
+            return this;
+        }
+        return parent instanceof ReloadingBundle reloading ? reloading.holding(key) : parent;
     }
 
     public Enumeration<String> getKeys() {

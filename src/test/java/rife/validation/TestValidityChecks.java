@@ -4,8 +4,15 @@
  */
 package rife.validation;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.GregorianCalendar;
+import java.util.List;
+import java.util.TimeZone;
 
 import org.junit.jupiter.api.Test;
 import rife.config.RifeConfig;
@@ -398,6 +405,65 @@ public class TestValidityChecks {
         assertFalse(ValidityChecks.checkLimitedDate(new Date(2003, 12, 11), null, new Date(2003, Calendar.DECEMBER, 1)));
         assertFalse(ValidityChecks.checkLimitedDate(new Date(2003, 12, 11), new Date(2004, Calendar.APRIL, 1), new Date(2004, Calendar.MAY, 1)));
         assertFalse(ValidityChecks.checkLimitedDate(new Date(2003, 12, 11), new Date(2003, Calendar.APRIL, 1), new Date(2003, Calendar.MAY, 1)));
+    }
+
+    @Test
+    void testLimitedDateOfEveryTypeThatHasADay() {
+        var min = new GregorianCalendar(2026, Calendar.JANUARY, 1).getTime();
+        var max = new GregorianCalendar(2026, Calendar.DECEMBER, 31).getTime();
+        var zone = RifeConfig.tools().getDefaultZoneId();
+        for (var day : List.of(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 6, 15), LocalDate.of(2026, 12, 31))) {
+            assertTrue(ValidityChecks.checkLimitedDate(day, min, max), day.toString());
+            assertTrue(ValidityChecks.checkLimitedDate(day.atStartOfDay(), min, max), day.toString());
+            assertTrue(ValidityChecks.checkLimitedDate(day.atStartOfDay(zone).toInstant(), min, max), day.toString());
+        }
+        for (var day : List.of(LocalDate.of(2025, 12, 31), LocalDate.of(2027, 1, 1))) {
+            assertFalse(ValidityChecks.checkLimitedDate(day, min, max), day.toString());
+            assertFalse(ValidityChecks.checkLimitedDate(day.atStartOfDay(), min, max), day.toString());
+            assertFalse(ValidityChecks.checkLimitedDate(day.atStartOfDay(zone).toInstant(), min, max), day.toString());
+        }
+        // the maximum is a moment, like for a Date
+        assertFalse(ValidityChecks.checkLimitedDate(LocalDateTime.of(2026, 12, 31, 15, 0), min, max));
+        // a time has no day to compare
+        assertTrue(ValidityChecks.checkLimitedDate(LocalTime.of(9, 0), min, max));
+    }
+
+    @Test
+    void testLimitedDateBeyondWhatADateCanHold() {
+        var limit = new GregorianCalendar(2026, Calendar.JANUARY, 1).getTime();
+        for (var last : List.of(LocalDate.MAX, LocalDateTime.MAX, Instant.MAX)) {
+            assertTrue(ValidityChecks.checkLimitedDate(last, limit, null), last.toString());
+            assertFalse(ValidityChecks.checkLimitedDate(last, null, limit), last.toString());
+        }
+        for (var first : List.of(LocalDate.MIN, LocalDateTime.MIN, Instant.MIN)) {
+            assertFalse(ValidityChecks.checkLimitedDate(first, limit, null), first.toString());
+            assertTrue(ValidityChecks.checkLimitedDate(first, null, limit), first.toString());
+        }
+    }
+
+    @Test
+    void testLimitedDateToTheMillisecond() {
+        var limit = new java.sql.Date(1000);
+        assertTrue(ValidityChecks.checkLimitedDate(Instant.ofEpochMilli(1000).plusNanos(999_999), null, limit));
+        assertFalse(ValidityChecks.checkLimitedDate(Instant.ofEpochMilli(1001), null, limit));
+        assertFalse(ValidityChecks.checkLimitedDate(new Date(999), limit, null));
+        assertTrue(ValidityChecks.checkLimitedDate(new Date(1000), limit, limit));
+    }
+
+    @Test
+    void testLimitedDateUsesTheConfiguredTimeZone() {
+        var original = RifeConfig.tools().getDefaultTimeZone();
+        try {
+            for (var id : List.of("Pacific/Kiritimati", "Pacific/Pago_Pago")) {
+                var zone = TimeZone.getTimeZone(id);
+                RifeConfig.tools().setDefaultTimeZone(zone);
+                var min = Date.from(LocalDate.of(2026, 1, 1).atStartOfDay(zone.toZoneId()).toInstant());
+                assertTrue(ValidityChecks.checkLimitedDate(LocalDate.of(2026, 1, 1), min, null), id);
+                assertFalse(ValidityChecks.checkLimitedDate(LocalDateTime.of(2025, 12, 31, 23, 59), min, null), id);
+            }
+        } finally {
+            RifeConfig.tools().setDefaultTimeZone(original);
+        }
     }
 
     @Test

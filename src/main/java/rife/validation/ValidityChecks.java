@@ -4,12 +4,17 @@
 package rife.validation;
 
 import rife.tools.ArrayUtils;
+import rife.tools.Convert;
 import rife.tools.StringUtils;
 
 import java.lang.reflect.Array;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.text.*;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Date;
@@ -362,18 +367,45 @@ public abstract class ValidityChecks {
         return value.after(new Date());
     }
 
+    /**
+     * Checks whether a date isn't before a minimum or after a maximum, which
+     * are both allowed themselves.
+     * <p>A {@code LocalDate} is compared as the start of its day, and like a
+     * {@code LocalDateTime} it's in the time zone that RIFE is configured
+     * with. Any other type is always valid, including a {@code LocalTime},
+     * since it has no day.
+     *
+     * @param value the date to check
+     * @param min   the earliest date that is allowed; or {@code null} when
+     *              there's none
+     * @param max   the latest date that is allowed; or {@code null} when
+     *              there's none
+     * @return {@code true} if the date is within the limits; or
+     * <p>{@code false} otherwise
+     * @since 1.0
+     */
     public static boolean checkLimitedDate(Object value, Date min, Date max) {
-        if (null == value ||
-            !(value instanceof Date date)) {
+        // compared as instants, since a Date can't hold a day like LocalDate.MAX
+        Instant moment;
+        if (value instanceof Date date) {
+            moment = Instant.ofEpochMilli(date.getTime());
+        } else if (value instanceof LocalDate local_date) {
+            moment = Convert.toInstant(local_date);
+        } else if (value instanceof LocalDateTime local_date_time) {
+            moment = Convert.toInstant(local_date_time);
+        } else if (value instanceof Instant instant) {
+            moment = instant;
+        } else {
             return true;
         }
+        moment = moment.truncatedTo(ChronoUnit.MILLIS);
 
         if (min != null &&
-            date.before(min)) {
+            moment.isBefore(Instant.ofEpochMilli(min.getTime()))) {
             return false;
         }
 
-        return !(max != null && date.after(max));
+        return !(max != null && moment.isAfter(Instant.ofEpochMilli(max.getTime())));
     }
 
     public static boolean checkInList(Object value, String[] list) {

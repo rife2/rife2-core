@@ -761,6 +761,18 @@ public class ConstrainedProperty implements Cloneable {
         return Convert.toBoolean(constraints_.get(URL), false);
     }
 
+    /**
+     * Sets the earliest date that a property is allowed to hold, itself
+     * included.
+     * <p>This applies to a {@code Date}, a {@code LocalDate}, a
+     * {@code LocalDateTime} and an {@code Instant}. A {@code LocalDate} is
+     * compared as the start of its day, in the time zone that RIFE is
+     * configured with. Before version 1.11, only a {@code Date} was limited.
+     *
+     * @param minDate the earliest date; or {@code null} to remove the limit
+     * @return this constrained property
+     * @since 1.0
+     */
     public ConstrainedProperty minDate(Date minDate) {
         setMinDate(minDate);
 
@@ -779,6 +791,18 @@ public class ConstrainedProperty implements Cloneable {
         return (Date) constraints_.get(MIN_DATE);
     }
 
+    /**
+     * Sets the latest date that a property is allowed to hold, itself
+     * included.
+     * <p>This applies to a {@code Date}, a {@code LocalDate}, a
+     * {@code LocalDateTime} and an {@code Instant}. A {@code LocalDate} is
+     * compared as the start of its day, in the time zone that RIFE is
+     * configured with. Before version 1.11, only a {@code Date} was limited.
+     *
+     * @param maxDate the latest date; or {@code null} to remove the limit
+     * @return this constrained property
+     * @since 1.0
+     */
     public ConstrainedProperty maxDate(Date maxDate) {
         setMaxDate(maxDate);
 

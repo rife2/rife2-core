@@ -256,15 +256,18 @@ public class TestRifeConfig {
         var engine = RifeConfig.engine();
         var session_scale = authentication.getSessionPurgeScale();
         var remember_scale = authentication.getRememberPurgeScale();
+        var token_scale = authentication.getTokenPurgeScale();
         var continuation_scale = engine.getContinuationPurgeScale();
 
         assertThrows(IllegalArgumentException.class, () -> authentication.setSessionPurgeScale(0));
         assertThrows(IllegalArgumentException.class, () -> authentication.setRememberPurgeScale(0));
+        assertThrows(IllegalArgumentException.class, () -> authentication.setTokenPurgeScale(0));
         assertThrows(IllegalArgumentException.class, () -> engine.setContinuationPurgeScale(0));
         assertThrows(IllegalArgumentException.class, () -> engine.setContinuationPurgeScale(-1));
 
         assertEquals(session_scale, authentication.getSessionPurgeScale());
         assertEquals(remember_scale, authentication.getRememberPurgeScale());
+        assertEquals(token_scale, authentication.getTokenPurgeScale());
         assertEquals(continuation_scale, engine.getContinuationPurgeScale());
     }
 
@@ -496,5 +499,19 @@ public class TestRifeConfig {
                 else throw new AssertionError("Unknown whether " + field + " of type " + type + " can be changed in place");
             }
         }
+    }
+
+    @Test
+    void testTokenSettings() {
+        var authentication = RifeConfig.authentication();
+        RifeConfig.instance().withSaved(() -> {
+            authentication.setTableToken("Tokens").setTokenPurgeFrequency(3).setTokenPurgeScale(7);
+            assertEquals("Tokens", authentication.getTableToken());
+            assertEquals(3, authentication.getTokenPurgeFrequency());
+            assertEquals(7, authentication.getTokenPurgeScale());
+        });
+        assertEquals("AuthToken", authentication.getTableToken());
+        assertEquals(20, authentication.getTokenPurgeFrequency());
+        assertEquals(1000, authentication.getTokenPurgeScale());
     }
 }

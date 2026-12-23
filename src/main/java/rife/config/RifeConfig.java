@@ -260,12 +260,15 @@ public class RifeConfig {
         private long rememberDuration_ = DEFAULT_REMEMBER_DURATION;
         private int rememberPurgeFrequency_ = DEFAULT_REMEMBER_PURGE_FREQUENCY;
         private int rememberPurgeScale_ = DEFAULT_REMEMBER_PURGE_SCALE;
+        private int tokenPurgeFrequency_ = DEFAULT_TOKEN_PURGE_FREQUENCY;
+        private int tokenPurgeScale_ = DEFAULT_TOKEN_PURGE_SCALE;
         private String tableRole_ = DEFAULT_TABLE_ROLE;
         private String sequenceRole_ = DEFAULT_SEQUENCE_ROLE;
         private String tableUser_ = DEFAULT_TABLE_USER;
         private String tableRoleLink_ = DEFAULT_TABLE_ROLELINK;
         private String tableAuthentication_ = DEFAULT_TABLE_AUTHENTICATION;
         private String tableRemember_ = DEFAULT_TABLE_REMEMBER;
+        private String tableToken_ = DEFAULT_TABLE_TOKEN;
 
         private void copyFrom(AuthenticationConfig other) {
             loginMinimumLength_ = other.loginMinimumLength_;
@@ -280,12 +283,15 @@ public class RifeConfig {
             rememberDuration_ = other.rememberDuration_;
             rememberPurgeFrequency_ = other.rememberPurgeFrequency_;
             rememberPurgeScale_ = other.rememberPurgeScale_;
+            tokenPurgeFrequency_ = other.tokenPurgeFrequency_;
+            tokenPurgeScale_ = other.tokenPurgeScale_;
             tableRole_ = other.tableRole_;
             sequenceRole_ = other.sequenceRole_;
             tableUser_ = other.tableUser_;
             tableRoleLink_ = other.tableRoleLink_;
             tableAuthentication_ = other.tableAuthentication_;
             tableRemember_ = other.tableRemember_;
+            tableToken_ = other.tableToken_;
         }
 
         public static final int DEFAULT_LOGIN_MINIMUM_LENGTH = 5;
@@ -300,12 +306,15 @@ public class RifeConfig {
         public static final long DEFAULT_REMEMBER_DURATION = 1000L * 60L * 60L * 24L * 30L * 3L;    // 3 months
         public static final int DEFAULT_REMEMBER_PURGE_FREQUENCY = 20;             // 20 out of 1000 times, means 1/50th of the time
         public static final int DEFAULT_REMEMBER_PURGE_SCALE = 1000;
+        public static final int DEFAULT_TOKEN_PURGE_FREQUENCY = 20;                // 20 out of 1000 times, means 1/50th of the time
+        public static final int DEFAULT_TOKEN_PURGE_SCALE = 1000;
         public static final String DEFAULT_TABLE_ROLE = "AuthRole";
         public static final String DEFAULT_SEQUENCE_ROLE = "SEQ_AUTHROLE";
         public static final String DEFAULT_TABLE_USER = "AuthUser";
         public static final String DEFAULT_TABLE_ROLELINK = "AuthRoleLink";
         public static final String DEFAULT_TABLE_AUTHENTICATION = "Authentication";
         public static final String DEFAULT_TABLE_REMEMBER = "AuthRemember";
+        public static final String DEFAULT_TABLE_TOKEN = "AuthToken";
 
         public int getLoginMinimumLength() {
             return loginMinimumLength_;
@@ -417,6 +426,25 @@ public class RifeConfig {
             return this;
         }
 
+        public int getTokenPurgeFrequency() {
+            return tokenPurgeFrequency_;
+        }
+
+        public AuthenticationConfig setTokenPurgeFrequency(int frequency) {
+            tokenPurgeFrequency_ = frequency;
+            return this;
+        }
+
+        public int getTokenPurgeScale() {
+            return tokenPurgeScale_;
+        }
+
+        public AuthenticationConfig setTokenPurgeScale(int scale) {
+            if (scale <= 0) throw new IllegalArgumentException("scale has to be bigger than 0.");
+            tokenPurgeScale_ = scale;
+            return this;
+        }
+
         public String getTableRole() {
             return tableRole_;
         }
@@ -468,6 +496,15 @@ public class RifeConfig {
 
         public AuthenticationConfig setTableRemember(String name) {
             tableRemember_ = name;
+            return this;
+        }
+
+        public String getTableToken() {
+            return tableToken_;
+        }
+
+        public AuthenticationConfig setTableToken(String name) {
+            tableToken_ = name;
             return this;
         }
     }

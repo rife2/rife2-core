@@ -22,6 +22,8 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalAmount;
 import java.util.ArrayList;
@@ -430,6 +432,9 @@ public final class Json {
      * @param json      the JSON object with the values to fill in
      * @param beanClass the class of the bean to fill
      * @return the filled bean instance
+     * @throws IllegalArgumentException when a value can't be converted to the
+     *                                  type of its property, or is a number
+     *                                  that's too large for it
      * @see #toBeanList(JsonArray, Class)
      * @see #from(Object)
      * @since 1.10
@@ -641,7 +646,27 @@ public final class Json {
         if (type.isInstance(value)) {
             return value;
         }
+        if (value instanceof Number number && !fits(number, type)) {
+            throw new ConversionException(value, type, null);
+        }
         return Convert.toType(value, type);
+    }
+
+    // a number that's too large would otherwise silently become another one
+    private static boolean fits(Number value, Class<?> type) {
+        var number = value.doubleValue();
+        if (type == byte.class || type == Byte.class) return number > Byte.MIN_VALUE - 1 && number < Byte.MAX_VALUE + 1;
+        if (type == short.class || type == Short.class) return number > Short.MIN_VALUE - 1 && number < Short.MAX_VALUE + 1;
+        if (type == int.class || type == Integer.class) return number > Integer.MIN_VALUE - 1.0 && number < Integer.MAX_VALUE + 1.0;
+        if (type == char.class || type == Character.class) return number > Character.MIN_VALUE - 1 && number < Character.MAX_VALUE + 1;
+        if (type == long.class || type == Long.class) {
+            return Math.abs(number) < 0x1p63 ||
+                   Math.abs(number) == 0x1p63 && new BigDecimal(value.toString()).toBigInteger().bitLength() < 64;
+        }
+        if (type == float.class || type == Float.class) return !Float.isInfinite((float) number) || Double.isInfinite(number);
+        // the digits that a double can't hold are already gone
+        if (type == BigInteger.class || type == BigDecimal.class) return !(value instanceof Double) || Math.abs(number) < 0x1p53;
+        return true;
     }
 
     // a JSON object can only fill a record or a class with a default constructor

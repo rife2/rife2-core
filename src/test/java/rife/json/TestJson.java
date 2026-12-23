@@ -6,6 +6,8 @@ package rife.json;
 
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -988,5 +990,48 @@ public class TestJson {
         assertEquals("{\"limit\":\"PT24H\"}", Json.from(timer).toString());
         assertEquals(Duration.ofDays(1), Json.toBean(Json.from(timer), Timer.class).getLimit());
         assertThrows(IllegalArgumentException.class, () -> Json.toBean(Json.parseObject("{\"limit\": \"soon\"}"), Timer.class));
+    }
+
+    record Amounts(BigDecimal price, BigInteger count) {
+    }
+
+    @Test
+    void testBigNumbersInBeans() {
+        assertEquals(new Amounts(new BigDecimal("12.50"), new BigInteger("12345678901234567890")),
+            Json.toBean(Json.parseObject("{\"price\": \"12.50\", \"count\": \"12345678901234567890\"}"), Amounts.class));
+        assertEquals(new Amounts(new BigDecimal("12.5"), BigInteger.valueOf(5)), Json.toBean(Json.parseObject("{\"price\": 12.5, \"count\": 5}"), Amounts.class));
+        assertEquals(new Amounts(BigDecimal.valueOf(7), null), Json.toBean(Json.parseObject("{\"price\": 7}"), Amounts.class));
+        for (var wrong : List.of("{\"price\": \"a\"}", "{\"price\": true}", "{\"count\": 1.5}", "{\"count\": 12345678901234567890}", "{\"price\": 12345678901234567890}", "{\"count\": \"1e999999999\"}")) {
+            assertThrows(IllegalArgumentException.class, () -> Json.toBean(Json.parseObject(wrong), Amounts.class), wrong);
+        }
+    }
+
+    record Others(char c, float f, long l) {
+    }
+
+    @Test
+    void testNumbersOfOtherTypesThatDontFitInBeans() {
+        assertEquals(new Sizes((byte) 5, (short) 6, 7, 8L), Json.toBean(new JsonObject().set("b", 5).set("s", new BigDecimal("6")).set("i", (short) 7).set("l", 8), Sizes.class));
+        assertEquals(new Others('a', 1.5f, Long.MAX_VALUE), Json.toBean(new JsonObject().set("c", 97).set("f", 1.5).set("l", BigInteger.valueOf(Long.MAX_VALUE)), Others.class));
+        assertEquals(new Others('\uffff', Float.MAX_VALUE, Long.MIN_VALUE), Json.toBean(new JsonObject().set("c", 65535).set("f", (double) Float.MAX_VALUE).set("l", new BigDecimal(Long.MIN_VALUE)), Others.class));
+        for (var wrong : List.of(new JsonObject().set("b", 300), new JsonObject().set("i", new BigDecimal("1e12")), new JsonObject().set("l", BigInteger.ONE.shiftLeft(63)))) {
+            assertThrows(IllegalArgumentException.class, () -> Json.toBean(wrong, Sizes.class), wrong.toString());
+        }
+        for (var wrong : List.of("\"c\": 65536", "\"c\": -1", "\"f\": 1e300")) {
+            assertThrows(IllegalArgumentException.class, () -> Json.toBean(Json.parseObject("{" + wrong + "}"), Others.class), wrong);
+        }
+    }
+
+    record Sizes(byte b, Short s, int i, Long l) {
+    }
+
+    @Test
+    void testNumbersThatDontFitInBeans() {
+        assertEquals(new Sizes((byte) -128, (short) 32767, -2147483648, 9223372036854775807L),
+            Json.toBean(Json.parseObject("{\"b\": -128, \"s\": 32767, \"i\": -2147483648, \"l\": 9223372036854775807}"), Sizes.class));
+        assertEquals(1, Json.toBean(Json.parseObject("{\"i\": 1.9}"), Sizes.class).i());
+        for (var wrong : List.of("\"b\": 128", "\"b\": -129", "\"s\": 32768", "\"s\": -32769", "\"i\": 2147483648", "\"i\": -2147483649", "\"i\": 1e300", "\"l\": 9223372036854775808")) {
+            assertThrows(IllegalArgumentException.class, () -> Json.toBean(Json.parseObject("{" + wrong + "}"), Sizes.class), wrong);
+        }
     }
 }

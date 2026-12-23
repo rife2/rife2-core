@@ -11,6 +11,8 @@ import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.text.ParseException;
@@ -63,6 +65,8 @@ public final class Convert {
         if (target == Long.class) return toLong(value);
         if (target == Float.class) return toFloat(value);
         if (target == Double.class) return toDouble(value);
+        if (target == BigDecimal.class) return toBigDecimal(value);
+        if (target == BigInteger.class) return toBigInteger(value);
         if (target == Time.class) return toSqlTime(value);
         if (target == Date.class) return toDate(value);
         if (target == Instant.class) return toInstant(value);
@@ -74,6 +78,31 @@ public final class Convert {
         if (value instanceof String str) return fromString(str, target);
 
         throw new ConversionException(value, target, null);
+    }
+
+    private static BigDecimal toBigDecimal(Object value)
+    throws ConversionException {
+        if (value instanceof BigDecimal decimal) return decimal;
+        if (value instanceof Number || value instanceof String) {
+            try {
+                return new BigDecimal(value.toString().trim());
+            } catch (NumberFormatException e) {
+                throw new ConversionException(value, BigDecimal.class, e);
+            }
+        }
+        throw new ConversionException(value, BigDecimal.class, null);
+    }
+
+    private static BigInteger toBigInteger(Object value)
+    throws ConversionException {
+        if (value instanceof BigInteger integer) return integer;
+        try {
+            // not through a decimal, since a large exponent takes up all memory
+            if (value instanceof String string) return new BigInteger(string.trim());
+            return toBigDecimal(value).toBigIntegerExact();
+        } catch (NumberFormatException | ArithmeticException e) {
+            throw new ConversionException(value, BigInteger.class, e);
+        }
     }
 
     /**

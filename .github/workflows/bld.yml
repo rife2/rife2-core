@@ -129,7 +129,8 @@ jobs:
 
     strategy:
       matrix:
-        java-version: [ 17, 20, 21, 22, 23, 24, 25 ]
+        # GitHub has few macOS machines
+        java-version: [ 17, 25 ]
 
     steps:
       - name: Checkout source repository

@@ -23,6 +23,7 @@ import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
 import java.time.temporal.TemporalAccessor;
+import java.time.temporal.TemporalAmount;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -34,7 +35,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * The {@code Json} class provides JSON parsing, generation and bean
@@ -257,7 +262,8 @@ public final class Json {
     /**
      * Serializes any JSON value into its compact string representation.
      * <p>This method accepts strings, numbers, booleans, {@code null},
-     * maps, collections, arrays, dates, temporals, enums,
+     * maps, collections, arrays, dates, temporals, durations, enums,
+     * {@link UUID}, {@link Optional} with what it contains,
      * {@link JsonObject}, {@link JsonArray}, and beans or records,
      * including the beans that are nested inside maps, collections and
      * arrays, since those are automatically converted with {@link #from}.
@@ -344,6 +350,22 @@ public final class Json {
         return object;
     }
 
+    private static boolean isWrittenAsText(Object value) {
+        return value instanceof TemporalAccessor || value instanceof TemporalAmount || value instanceof UUID;
+    }
+
+    private static boolean isOptional(Object value) {
+        return value instanceof Optional || value instanceof OptionalInt || value instanceof OptionalLong || value instanceof OptionalDouble;
+    }
+
+    // null when it's empty
+    private static Object unwrap(Object optional) {
+        if (optional instanceof OptionalInt number) return number.isPresent() ? number.getAsInt() : null;
+        if (optional instanceof OptionalLong number) return number.isPresent() ? number.getAsLong() : null;
+        if (optional instanceof OptionalDouble number) return number.isPresent() ? number.getAsDouble() : null;
+        return ((Optional<?>) optional).orElse(null);
+    }
+
     private static Object toJsonValue(Object value, IdentityHashMap<Object, Object> active) {
         if (value == null ||
             value instanceof Boolean ||
@@ -361,8 +383,11 @@ public final class Json {
         if (value instanceof Date date) {
             return date.toInstant().toString();
         }
-        if (value instanceof TemporalAccessor temporal) {
-            return temporal.toString();
+        if (isWrittenAsText(value)) {
+            return value.toString();
+        }
+        if (isOptional(value)) {
+            return toJsonValue(unwrap(value), active);
         }
         if (value instanceof Map<?, ?> map) {
             var object = new JsonObject();
@@ -537,6 +562,15 @@ public final class Json {
 
     private static Object convertToPropertyValue(Class<?> beanClass, Object value, Class<?> type, Type genericType)
     throws ConversionException {
+        // only for the components of records, bean properties are unwrapped already
+        if (type == Optional.class) {
+            var argument = genericType instanceof ParameterizedType parameterized ? parameterized.getActualTypeArguments()[0] : Object.class;
+            var content = argument instanceof ParameterizedType parameterized ? (Class<?>) parameterized.getRawType() : typeArgumentClass(beanClass, genericType, 0);
+            return Optional.ofNullable(convertToPropertyValue(beanClass, value, content == null ? Object.class : content, argument));
+        }
+        if (type == OptionalInt.class) return value == null ? OptionalInt.empty() : OptionalInt.of((int) convertToPropertyValue(beanClass, value, int.class, int.class));
+        if (type == OptionalLong.class) return value == null ? OptionalLong.empty() : OptionalLong.of((long) convertToPropertyValue(beanClass, value, long.class, long.class));
+        if (type == OptionalDouble.class) return value == null ? OptionalDouble.empty() : OptionalDouble.of((double) convertToPropertyValue(beanClass, value, double.class, double.class));
         if (value == null) {
             return null;
         }
@@ -715,6 +749,9 @@ public final class Json {
     }
 
     static Object normalize(Object value) {
+        if (isOptional(value)) {
+            return normalize(unwrap(value));
+        }
         if (value instanceof JsonObject || value instanceof JsonArray) {
             return value;
         }
@@ -762,8 +799,10 @@ public final class Json {
             appendString(out, constant.name());
         } else if (value instanceof Date date) {
             out.append('"').append(date.toInstant().toString()).append('"');
-        } else if (value instanceof TemporalAccessor temporal) {
-            appendString(out, temporal.toString());
+        } else if (isWrittenAsText(value)) {
+            appendString(out, value.toString());
+        } else if (isOptional(value)) {
+            write(unwrap(value), out, indent);
         } else if (value instanceof Map<?, ?> map) {
             writeObject(map, out, indent);
         } else if (value instanceof Collection<?> collection) {

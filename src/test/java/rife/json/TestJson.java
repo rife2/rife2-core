@@ -6,15 +6,21 @@ package rife.json;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.Period;
 import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -945,5 +951,42 @@ public class TestJson {
         var restored = Json.toBean(json, OptionalBook.class);
         assertEquals(Optional.of("Refactoring"), restored.getTitle());
         assertEquals(Optional.empty(), restored.getYear(), "an absent value restores as an empty Optional");
+    }
+
+    record Job(UUID id, Duration time, Period every, Optional<String> note, Optional<List<Integer>> steps, OptionalInt count, OptionalLong size, OptionalDouble share) {
+    }
+
+    public static class Timer {
+        private Duration limit_;
+
+        public Duration getLimit() { return limit_; }
+        public void setLimit(Duration limit) { limit_ = limit; }
+    }
+
+    @Test
+    void testDurationsIdsAndOptionals() {
+        var id = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+        var full = new Job(id, Duration.ofMinutes(90), Period.ofMonths(2), Optional.of("a"), Optional.of(List.of(1, 2)), OptionalInt.of(3), OptionalLong.of(4), OptionalDouble.of(0.5));
+        var json = "{\"id\":\"123e4567-e89b-12d3-a456-426614174000\",\"time\":\"PT1H30M\",\"every\":\"P2M\",\"note\":\"a\",\"steps\":[1,2],\"count\":3,\"size\":4,\"share\":0.5}";
+        assertEquals(json, Json.from(full).toString());
+        assertEquals(json, Json.toString(full));
+        assertEquals(full, Json.toBean(Json.parseObject(json), Job.class));
+
+        var empty = new Job(null, null, null, Optional.empty(), Optional.empty(), OptionalInt.empty(), OptionalLong.empty(), OptionalDouble.empty());
+        assertEquals("{\"id\":null,\"time\":null,\"every\":null,\"note\":null,\"steps\":null,\"count\":null,\"size\":null,\"share\":null}", Json.from(empty).toString());
+        assertEquals(empty, Json.toBean(Json.from(empty), Job.class));
+        assertEquals(empty, Json.toBean(new JsonObject(), Job.class));
+
+        assertEquals("[\"PT1S\",\"a\",null,7]", Json.toString(List.of(Duration.ofSeconds(1), Optional.of("a"), Optional.empty(), OptionalInt.of(7))));
+        var set = new JsonObject().set("id", id).set("time", Duration.ofSeconds(1)).set("note", Optional.of("a")).set("none", Optional.empty());
+        assertEquals("{\"id\":\"" + id + "\",\"time\":\"PT1S\",\"note\":\"a\",\"none\":null}", set.toString());
+        assertEquals("a", set.getString("note"));
+        assertNull(set.getString("none"));
+
+        var timer = new Timer();
+        timer.setLimit(Duration.ofDays(1));
+        assertEquals("{\"limit\":\"PT24H\"}", Json.from(timer).toString());
+        assertEquals(Duration.ofDays(1), Json.toBean(Json.from(timer), Timer.class).getLimit());
+        assertThrows(IllegalArgumentException.class, () -> Json.toBean(Json.parseObject("{\"limit\": \"soon\"}"), Timer.class));
     }
 }

@@ -295,6 +295,40 @@ public class TestMcpStdio {
     }
 
     @Test
+    void testNoCallStartsWhileTheOthersAreCancelled()
+    throws Exception {
+        var slow = new CountDownLatch(1);
+        var server = server().tool("slow", t -> t.handler(call -> {
+            var thread = Thread.currentThread();
+            call.onCancelled(() -> {
+                // the worker of the first call has time for the next one
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                thread.interrupt();
+            });
+            slow.countDown();
+            release_.await();
+            return McpResult.text("");
+        }));
+        serve(new McpStdio(server).workers(2).finishWithin(Duration.ZERO));
+        initialize();
+        // the calls are cancelled in the order of these ids
+        send(call(1, "wait"));
+        send(call(2, "slow"));
+        started_.await();
+        slow.await();
+        send(call(3, "quick"));
+        client_.close();
+        serving_.join();
+        assertEquals("interrupted true", event());
+        assertNull(events_.poll());
+        assertNull(written_.poll());
+    }
+
+    @Test
     void testEverythingStopsWhenTheOutputIsGone()
     throws Exception {
         serve(new McpStdio(server()));

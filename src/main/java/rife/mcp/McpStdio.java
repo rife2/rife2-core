@@ -136,6 +136,7 @@ public class McpStdio {
         private final McpServer.Session session_ = new McpServer.Session();
         private final Map<Object, Request> requests_ = new ConcurrentHashMap<>();
         private volatile boolean gone_ = false;
+        private volatile boolean stopping_ = false;
 
         Connection(OutputStream out) {
             out_ = out;
@@ -218,6 +219,8 @@ public class McpStdio {
         }
 
         private void cancelAll() {
+            // when a call ends, the next one would start before it's cancelled
+            stopping_ = true;
             requests_.values().forEach(Request::cancel);
         }
 
@@ -261,7 +264,7 @@ public class McpStdio {
             public void run() {
                 lock_.lock();
                 try {
-                    if (cancelled_ || gone_) {
+                    if (cancelled_ || gone_ || stopping_) {
                         requests_.remove(McpMessage.key(message_.id()));
                         return;
                     }

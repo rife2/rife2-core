@@ -298,6 +298,23 @@ public class TestRifeConfig {
         assertThrows(UnsupportedOperationException.class, () -> suffixes.remove("css"));
         assertTrue(RifeConfig.EngineConfig.DEFAULT_PASS_THROUGH_SUFFIXES.contains("css"));
     }
+
+    @Test
+    void testTheLimitOfAllUploadedFilesFollowsTheOneOfASingleFile() {
+        var engine = new RifeConfig().engine;
+        assertEquals(20 * 1024 * 1024, engine.getFileUploadTotalSizeLimit());
+        engine.setFileUploadSizeLimit(50);
+        assertEquals(500, engine.getFileUploadTotalSizeLimit());
+        engine.setFileUploadSizeLimit(Long.MAX_VALUE);
+        assertEquals(Long.MAX_VALUE, engine.getFileUploadTotalSizeLimit());
+        engine.setFileUploadTotalSizeLimit(0);
+        assertEquals(0, engine.getFileUploadTotalSizeLimit());
+        engine.setFileUploadSizeLimit(50).setFileUploadTotalSizeLimit(-1);
+        assertEquals(500, engine.getFileUploadTotalSizeLimit());
+        assertEquals(1000, engine.getMultipartPartLimit());
+        assertEquals(2 * 1024 * 1024, engine.getMultipartTextSizeLimit());
+    }
+
     @Test
     void testSaveRestoresEverySetting()
     throws Exception {

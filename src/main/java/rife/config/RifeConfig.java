@@ -641,6 +641,9 @@ public class RifeConfig {
         private long fileUploadSizeLimit_ = DEFAULT_FILE_UPLOAD_SIZE_LIMIT;
         private boolean fileUploadSizeCheck_ = DEFAULT_FILE_UPLOAD_SIZE_CHECK;
         private boolean fileUploadSizeException_ = DEFAULT_FILE_UPLOAD_SIZE_EXCEPTION;
+        private long fileUploadTotalSizeLimit_ = DEFAULT_FILE_UPLOAD_TOTAL_SIZE_LIMIT;
+        private int multipartPartLimit_ = DEFAULT_MULTIPART_PART_LIMIT;
+        private long multipartTextSizeLimit_ = DEFAULT_MULTIPART_TEXT_SIZE_LIMIT;
         private boolean globalNoCacheHeaders_ = DEFAULT_GLOBAL_NO_CACHE_HEADERS;
         private boolean gzipCompression_ = DEFAULT_GZIP_COMPRESSION;
         private Collection<String> gzipCompressionTypes_ = DEFAULT_GZIP_COMPRESSION_TYPES;
@@ -665,6 +668,9 @@ public class RifeConfig {
             fileUploadSizeLimit_ = other.fileUploadSizeLimit_;
             fileUploadSizeCheck_ = other.fileUploadSizeCheck_;
             fileUploadSizeException_ = other.fileUploadSizeException_;
+            fileUploadTotalSizeLimit_ = other.fileUploadTotalSizeLimit_;
+            multipartPartLimit_ = other.multipartPartLimit_;
+            multipartTextSizeLimit_ = other.multipartTextSizeLimit_;
             globalNoCacheHeaders_ = other.globalNoCacheHeaders_;
             gzipCompression_ = other.gzipCompression_;
             gzipCompressionTypes_ = copyCollection(other.gzipCompressionTypes_, DEFAULT_GZIP_COMPRESSION_TYPES);
@@ -709,6 +715,15 @@ public class RifeConfig {
         public static final long DEFAULT_FILE_UPLOAD_SIZE_LIMIT = 1024 * 1024 * 2;    // 2MB
         public static final boolean DEFAULT_FILE_UPLOAD_SIZE_CHECK = true;
         public static final boolean DEFAULT_FILE_UPLOAD_SIZE_EXCEPTION = false;
+        /**
+         * Stands for 10 times the limit of a single file.
+         *
+         * @see #setFileUploadTotalSizeLimit(long)
+         * @since 1.11.0
+         */
+        public static final long DEFAULT_FILE_UPLOAD_TOTAL_SIZE_LIMIT = -1;
+        public static final int DEFAULT_MULTIPART_PART_LIMIT = 1000;
+        public static final long DEFAULT_MULTIPART_TEXT_SIZE_LIMIT = 1024 * 1024 * 2;    // 2MB
         public static final boolean DEFAULT_GLOBAL_NO_CACHE_HEADERS = false;
         public static final String DEFAULT_CSRF_COOKIE_NAME = "csrfToken";
         public static final String DEFAULT_CSRF_PARAMETER_NAME = "csrfToken";
@@ -945,6 +960,99 @@ public class RifeConfig {
 
         public EngineConfig setFileUploadSizeException(boolean flag) {
             fileUploadSizeException_ = flag;
+            return this;
+        }
+
+        /**
+         * Retrieves how large all the uploaded files of one request can be
+         * together.
+         *
+         * @return the limit in bytes, which is 10 times the
+         * {@linkplain #getFileUploadSizeLimit() limit of a single file} when
+         * it hasn't been set
+         * @see #setFileUploadTotalSizeLimit(long)
+         * @since 1.11.0
+         */
+        public long getFileUploadTotalSizeLimit() {
+            if (fileUploadTotalSizeLimit_ >= 0) {
+                return fileUploadTotalSizeLimit_;
+            }
+            return fileUploadSizeLimit_ > Long.MAX_VALUE / 10 ? Long.MAX_VALUE : fileUploadSizeLimit_ * 10;
+        }
+
+        /**
+         * Sets how large all the uploaded files of one request can be
+         * together. A larger request is answered with {@code 413}.
+         * <p>A file that's dropped because it's larger than the
+         * {@linkplain #setFileUploadSizeLimit(long) limit of a single file}
+         * doesn't count. Neither limit applies when the
+         * {@linkplain #setFileUploadSizeCheck(boolean) size check} is turned
+         * off.
+         *
+         * @param limit the limit in bytes, or a negative number for 10 times
+         *              the limit of a single file, which is the default
+         * @return this configuration instance
+         * @see #getFileUploadTotalSizeLimit()
+         * @since 1.11.0
+         */
+        public EngineConfig setFileUploadTotalSizeLimit(long limit) {
+            fileUploadTotalSizeLimit_ = limit;
+            return this;
+        }
+
+        /**
+         * Retrieves how many parts a multipart request can have.
+         *
+         * @return the number of parts, or a negative number for no limit
+         * @see #setMultipartPartLimit(int)
+         * @since 1.11.0
+         */
+        public int getMultipartPartLimit() {
+            return multipartPartLimit_;
+        }
+
+        /**
+         * Sets how many parts a multipart request can have, where each value
+         * and each file is a part. A request with more parts is answered with
+         * {@code 400}.
+         *
+         * @param limit the number of parts, or a negative number for no limit
+         *              (defaults to {@code 1000})
+         * @return this configuration instance
+         * @see #getMultipartPartLimit()
+         * @since 1.11.0
+         */
+        public EngineConfig setMultipartPartLimit(int limit) {
+            multipartPartLimit_ = limit;
+            return this;
+        }
+
+        /**
+         * Retrieves how large everything that isn't the content of a file can
+         * be in a multipart request.
+         *
+         * @return the limit in bytes, or a negative number for no limit
+         * @see #setMultipartTextSizeLimit(long)
+         * @since 1.11.0
+         */
+        public long getMultipartTextSizeLimit() {
+            return multipartTextSizeLimit_;
+        }
+
+        /**
+         * Sets how large everything that isn't the content of a file can be
+         * in a multipart request: the text fields, and the headers of all the
+         * parts. A larger request is answered with {@code 400}, since this is
+         * kept in memory.
+         *
+         * @param limit the limit in bytes, or a negative number for no limit
+         *              (defaults to 2 MiB)
+         * @return this configuration instance
+         * @see #getMultipartTextSizeLimit()
+         * @since 1.11.0
+         */
+        public EngineConfig setMultipartTextSizeLimit(long limit) {
+            multipartTextSizeLimit_ = limit;
             return this;
         }
 

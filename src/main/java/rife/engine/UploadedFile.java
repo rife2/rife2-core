@@ -8,22 +8,31 @@ import rife.config.RifeConfig;
 import rife.tools.ExceptionUtils;
 
 import java.io.File;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.logging.Logger;
 
 /**
  * An {@code UploadedFile} instance is created by the web engine when
  * files are uploaded through a multipart request.
  * <p>The uploaded files can be retrieved through the
- * {@code ElementSupport#getUploadedFile} method and its siblings. The
- * web engine does its best to dispose of the temporary file at a convenient
- * time, but the file is not guaranteed to persist after the request. If you
- * want to make sure that the file is deleted, you should call {@link
- * File#delete} yourself when you're finished with the uploaded file.
+ * {@code Context#file} method and its siblings.
+ * <p>The temporary file is deleted when the request ends. Move or copy it
+ * before that when you want to keep it, or when another thread or a later
+ * request still needs it. A file that's still there when the JVM exits is
+ * deleted then.
  *
  * @author Geert Bevin (gbevin[remove] at uwyn dot com)
  * @since 1.0
  */
 public class UploadedFile implements Cloneable, AutoCloseable {
+    // File.deleteOnExit() remembers every file until the JVM exits, while
+    // these are forgotten when they're deleted; the shutdown hook is only
+    // there while there are files, so that it doesn't keep the classes of an
+    // undeployed web application in memory
+    private static final Set<File> openFiles_ = new HashSet<>();
+    private static Thread exitHook_ = null;
+
     private File tempFile_ = null;
     private String filename_ = null;
     private String contentType_ = null;
@@ -44,13 +53,67 @@ public class UploadedFile implements Cloneable, AutoCloseable {
 
     /**
      * Close the uploaded file and remove any temporary resources that were created.
+     * <p>The web engine does this when the request ends. A file that was
+     * moved somewhere else is left alone. A file that can't be deleted is
+     * logged, and tried again when the JVM exits.
      *
      * @since 1.0
      */
     @Override
     public void close() {
-        if (tempFile_ != null) {
-            tempFile_.delete();
+        if (null == tempFile_) {
+            return;
+        }
+
+        if (!tempFile_.delete() &&
+            tempFile_.exists()) {
+            // Windows doesn't delete a file that is still being read
+            Logger.getLogger("rife.engine").warning("Couldn't delete the uploaded file '" + tempFile_ + "', it will be tried again when the JVM exits.");
+            tempFile_.deleteOnExit();
+        }
+        forget(tempFile_);
+    }
+
+    private static void deleteWhenExiting(File file) {
+        synchronized (openFiles_) {
+            if (null == exitHook_) {
+                // doesn't hold on to the application of the current thread
+                var hook = new Thread(null, UploadedFile::handOverOpenFiles, "rife-uploaded-files", 0, false);
+                hook.setContextClassLoader(null);
+                try {
+                    Runtime.getRuntime().addShutdownHook(hook);
+                } catch (IllegalStateException e) {
+                    // the JVM is exiting already
+                    file.deleteOnExit();
+                    return;
+                }
+                exitHook_ = hook;
+            }
+            openFiles_.add(file);
+        }
+    }
+
+    private static void forget(File file) {
+        synchronized (openFiles_) {
+            openFiles_.remove(file);
+            if (openFiles_.isEmpty() && exitHook_ != null) {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(exitHook_);
+                } catch (IllegalStateException e) {
+                    // the JVM is exiting already
+                }
+                exitHook_ = null;
+            }
+        }
+    }
+
+    // the JVM deletes these after all the shutdown hooks are done, so that a
+    // server can still finish its requests
+    private static void handOverOpenFiles() {
+        synchronized (openFiles_) {
+            openFiles_.forEach(File::deleteOnExit);
+            openFiles_.clear();
+            exitHook_ = null;
         }
     }
 
@@ -68,7 +131,7 @@ public class UploadedFile implements Cloneable, AutoCloseable {
         assert tempFile.canRead();
 
         tempFile_ = tempFile;
-        tempFile_.deleteOnExit();
+        deleteWhenExiting(tempFile);
     }
 
     /**

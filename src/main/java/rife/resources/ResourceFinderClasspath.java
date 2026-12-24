@@ -62,6 +62,11 @@ public class ResourceFinderClasspath extends AbstractResourceFinder {
             resource = this.getClass().getResource(name);
         }
 
+        if (null == resource && ResourceFinderClasspath.class.getModule().isNamed()) {
+            // a named module only gives what's in its packages to its own classes
+            resource = ResourceFinderClasspath.class.getResource(name.startsWith("/") ? name : "/" + name);
+        }
+
         return resource;
     }
 

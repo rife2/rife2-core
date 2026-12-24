@@ -4986,4 +4986,56 @@ public class TestBeanUtils {
             assertEquals(OptionalInt.of(42), BeanUtils.getPropertyValue(new PrimitiveOptionalBean(), "score"));
         }
     }
+
+    @Test
+    void testDatesAsABrowserSendsThem()
+    throws Exception {
+        var properties = BeanUtils.getUppercasedBeanProperties(BeanImpl2.class);
+        var bean = new BeanImpl2();
+        for (var each : new String[][]{
+            {"propertyLocalDate", "2026-12-24"}, {"propertyLocalDateTime", "2026-12-24T18:30"}, {"propertyLocalTime", "18:30:05"},
+            {"propertyDate", "2026-12-24"}, {"propertyInstant", "2026-12-24T18:30:05"}}) {
+            BeanUtils.setUppercasedBeanProperty(each[0], new String[]{each[1]}, null, properties, bean, null);
+        }
+        var evening = LocalDateTime.of(2026, 12, 24, 18, 30);
+        var zone = RifeConfig.tools().getDefaultZoneId();
+        assertEquals(evening.toLocalDate(), bean.getPropertyLocalDate());
+        assertEquals(evening, bean.getPropertyLocalDateTime());
+        assertEquals(LocalTime.of(18, 30, 5), bean.getPropertyLocalTime());
+        assertEquals(evening.toLocalDate().atStartOfDay(zone).toInstant(), bean.getPropertyDate().toInstant());
+        assertEquals(evening.plusSeconds(5).atZone(zone).toInstant(), bean.getPropertyInstant());
+
+        BeanUtils.setUppercasedBeanProperty("propertyLocalDateArray", new String[]{"2026-12-24", "2026-12-25 10:00"}, null, properties, bean, null);
+        assertArrayEquals(new LocalDate[]{evening.toLocalDate(), evening.toLocalDate().plusDays(1)}, bean.getPropertyLocalDateArray());
+
+        for (var wrong : new String[]{"2026-02-30", "2026-12-24x", "24/12/2026", "2026-1-2", "tomorrow"}) {
+            var refused = new BeanImpl2();
+            BeanUtils.setUppercasedBeanProperty("propertyLocalDate", new String[]{wrong}, null, properties, refused, null);
+            assertNull(refused.getPropertyLocalDate(), wrong);
+        }
+    }
+
+    @Test
+    void testDatesAsABrowserSendsThemInOtherLanguages()
+    throws Exception {
+        var tools = RifeConfig.tools();
+        var language = tools.getDefaultLanguage();
+        var country = tools.getDefaultCountry();
+        var properties = BeanUtils.getUppercasedBeanProperties(BeanImpl2.class);
+        try {
+            // another calendar, and other digits
+            for (var each : new String[][]{{"th", "TH"}, {"ar", "SA"}}) {
+                tools.setDefaultLanguage(each[0]).setDefaultCountry(each[1]);
+                var bean = new BeanImpl2();
+                BeanUtils.setUppercasedBeanProperty("propertyLocalDate", new String[]{"2026-12-24"}, null, properties, bean, null);
+                BeanUtils.setUppercasedBeanProperty("propertyLocalDateTime", new String[]{"2026-12-24T18:30"}, null, properties, bean, null);
+                BeanUtils.setUppercasedBeanProperty("propertyLocalTime", new String[]{"18:30"}, null, properties, bean, null);
+                assertEquals(LocalDate.of(2026, 12, 24), bean.getPropertyLocalDate(), each[0]);
+                assertEquals(LocalDateTime.of(2026, 12, 24, 18, 30), bean.getPropertyLocalDateTime(), each[0]);
+                assertEquals(LocalTime.of(18, 30), bean.getPropertyLocalTime(), each[0]);
+            }
+        } finally {
+            tools.setDefaultLanguage(language).setDefaultCountry(country);
+        }
+    }
 }

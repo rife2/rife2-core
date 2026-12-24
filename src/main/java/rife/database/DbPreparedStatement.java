@@ -433,8 +433,15 @@ public class DbPreparedStatement extends DbStatement {
 
             String[] parameters_array = query_.getParameters().getOrderedNamesArray();
 
-            Map<String, Class> property_types = BeanUtils.getPropertyTypes(bean.getClass(), parameters_array, null, null);
-            Map<String, Object> property_values = BeanUtils.getPropertyValues(bean, parameters_array, null, null);
+            Map<String, ? extends Class> property_types;
+            Map<String, Object> property_values;
+            if (bean instanceof Record record) {
+                property_types = BeanUtils.getRecordTypes(record.getClass());
+                property_values = BeanUtils.getRecordValues(record);
+            } else {
+                property_types = BeanUtils.getPropertyTypes(bean.getClass(), parameters_array, null, null);
+                property_values = BeanUtils.getPropertyValues(bean, parameters_array, null, null);
+            }
             Class property_type = null;
             Object property_value = null;
             int parameter_counter = 1;

@@ -4,7 +4,10 @@
  */
 package rife.resources;
 
+import rife.config.RifeConfig;
 import rife.database.Datasource;
+import rife.database.DbConnection;
+import rife.database.DbConnectionUser;
 import rife.database.DbQueryManager;
 import rife.database.exceptions.DatabaseException;
 import rife.database.queries.*;
@@ -16,6 +19,8 @@ import rife.tools.StringUtils;
 
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.logging.Logger;
 
 /**
@@ -60,6 +65,73 @@ public abstract class DatabaseResources extends DbQueryManager implements Resour
      */
     public abstract boolean install()
     throws ResourceWriterErrorException;
+
+    /**
+     * Indicates whether the database structure that's needed to store and
+     * retrieve resources is present, which {@link #install()} creates.
+     *
+     * @return {@code true} when the structure is present; or
+     * <p>{@code false} when it still has to be installed
+     * @throws DatabaseException when that couldn't be determined, for
+     *                           instance since the database can't be reached
+     * @since 1.11.0
+     */
+    public boolean isInstalled()
+    throws DatabaseException {
+        var table = RifeConfig.resources().getTableResources();
+        return _isInstalled(new Select(getDatasource()).from(table).field(COLUMN_NAME).whereParameter(COLUMN_NAME, "="), table);
+    }
+
+    protected boolean _isInstalled(Select hasResource, String table)
+    throws DatabaseException {
+        try {
+            executeHasResultRows(hasResource, s -> s.setString(COLUMN_NAME, ""));
+            return true;
+        } catch (DatabaseException e) {
+            // a query also fails for other reasons than a missing table
+            if (hasTable(table)) {
+                throw e;
+            }
+            return false;
+        }
+    }
+
+    private boolean hasTable(String table) {
+        var parts = table.split("\\.");
+        var name = StringUtils.stripColumnQuotes(parts[parts.length - 1]);
+        // a schema, or a catalog with the databases that have no schemas
+        var qualifier = parts.length > 1 ? StringUtils.stripColumnQuotes(parts[parts.length - 2]) : null;
+        return reserveConnection(new DbConnectionUser<Boolean, Object>() {
+            public Boolean useConnection(DbConnection connection) {
+                try {
+                    var metadata = connection.getMetaData();
+                    var jdbc = metadata.getConnection();
+                    // without a pattern for the name, since the drivers don't
+                    // agree on the case that they store it in
+                    try (var tables = metadata.getTables(null == qualifier ? jdbc.getCatalog() : null, null == qualifier ? schema(jdbc) : null, null, new String[]{"TABLE"})) {
+                        while (tables.next()) {
+                            if (name.equalsIgnoreCase(tables.getString("TABLE_NAME")) &&
+                                (null == qualifier || qualifier.equalsIgnoreCase(tables.getString("TABLE_SCHEM")) || qualifier.equalsIgnoreCase(tables.getString("TABLE_CAT")))) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                } catch (SQLException e) {
+                    throw new DatabaseException("Unable to determine whether the table '" + table + "' is present.", e);
+                }
+            }
+        });
+    }
+
+    // not every driver has schemas
+    private static String schema(Connection connection) {
+        try {
+            return connection.getSchema();
+        } catch (SQLException | LinkageError e) {
+            return null;
+        }
+    }
 
     /**
      * Removes the database structure that's needed to store and retrieve

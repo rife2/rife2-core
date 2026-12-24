@@ -22,6 +22,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Calendar;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.logging.Logger;
 
 /**
@@ -262,6 +263,86 @@ public class DbQueryManager implements Cloneable {
                 defensiveClose(statement);
             }
         }
+    }
+
+    /**
+     * Safely executes an update statement once for each bean or record, as a
+     * batch.
+     * <p>The parameters of the query get the values of the properties with the
+     * same names, like {@link DbPreparedStatement#setBean(Object)} does.
+     * <h4>Example</h4>
+     * <pre>var manager = new DbQueryManager(datasource);
+     * var insert = new Insert(datasource)
+     *     .into("person").fieldsParameters(Person.class);
+     * manager.executeBatch(insert, people);
+     * </pre>
+     *
+     * @param query the query builder instance that needs to be executed
+     * @param beans the beans or records that provide the values
+     * @return the row count of each execution, in the order of the beans, a
+     * driver that doesn't know it answers
+     * {@link java.sql.Statement#SUCCESS_NO_INFO}
+     * @throws DatabaseException when an error occurred, none of the batch is
+     *                           stored then by a database with transactions
+     * @see #executeBatch(Query, Iterable, BiConsumer)
+     * @since 1.11.0
+     */
+    public int[] executeBatch(Query query, Iterable<?> beans)
+    throws DatabaseException {
+        return executeBatch(query, beans, DbPreparedStatement::setBean);
+    }
+
+    /**
+     * Safely executes an update statement once for each item, as a batch.
+     * <p>That's a lot faster than executing the statement by itself for each
+     * of them. The batch is executed in a transaction, the one that's already
+     * active if there is one, and the statement is closed afterwards.
+     * <h4>Example</h4>
+     * <pre>var manager = new DbQueryManager(datasource);
+     * var insert = new Insert(datasource)
+     *     .into("person").fieldParameter("name");
+     * manager.executeBatch(insert, List.of("me", "you"),
+     *     (statement, name) -> statement.setString("name", name));
+     * </pre>
+     *
+     * @param query      the query builder instance that needs to be executed
+     * @param items      the items to execute the statement for, nothing is
+     *                   executed when there are none
+     * @param parameters sets the parameters of the statement for an item, all
+     *                   of them each time
+     * @return the row count of each execution, in the order of the items, a
+     * driver that doesn't know it answers
+     * {@link java.sql.Statement#SUCCESS_NO_INFO}
+     * @throws DatabaseException when an error occurred, none of the batch is
+     *                           stored then by a database with transactions
+     * @see #executeBatch(Query, Iterable)
+     * @since 1.11.0
+     */
+    public <ItemType> int[] executeBatch(Query query, Iterable<ItemType> items, BiConsumer<DbPreparedStatement, ? super ItemType> parameters)
+    throws DatabaseException {
+        if (null == query) throw new IllegalArgumentException("query can't be null.");
+        if (null == items) throw new IllegalArgumentException("items can't be null.");
+        if (null == parameters) throw new IllegalArgumentException("parameters can't be null.");
+
+        var iterator = items.iterator();
+        if (!iterator.hasNext()) {
+            return new int[0];
+        }
+
+        return inTransaction(() -> {
+            try (var lent = lendConnection()) {
+                var statement = getPreparedStatement(query, null, lent.connection());
+                try {
+                    while (iterator.hasNext()) {
+                        parameters.accept(statement, iterator.next());
+                        statement.addBatch();
+                    }
+                    return statement.executeBatch();
+                } finally {
+                    defensiveClose(statement);
+                }
+            }
+        });
     }
 
     private boolean executeHasResultRows(DbPreparedStatement statement, DbPreparedStatementHandler handler) {

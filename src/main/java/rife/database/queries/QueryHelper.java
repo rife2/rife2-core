@@ -12,6 +12,7 @@ import rife.tools.BeanUtils;
 import rife.tools.exceptions.BeanUtilsException;
 import rife.validation.Constrained;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -40,9 +41,24 @@ public abstract class QueryHelper {
         return propertyName;
     }
 
+    // an empty list of included fields is none, as it is for beans
+    private static <Value> Map<String, Value> filterRecord(Map<String, Value> components, String[] includedFields, String[] excludedFields) {
+        var filtered = new LinkedHashMap<>(components);
+        if (includedFields != null && includedFields.length > 0) {
+            filtered.keySet().retainAll(Arrays.asList(includedFields));
+        }
+        if (excludedFields != null) {
+            Arrays.asList(excludedFields).forEach(filtered::remove);
+        }
+        return filtered;
+    }
+
     public static Set<String> getBeanPropertyNames(Class beanClass, String[] excludedFields)
     throws DbQueryException {
         try {
+            if (beanClass.isRecord()) {
+                return filterRecord(BeanUtils.getRecordTypes(beanClass), null, excludedFields).keySet();
+            }
             return BeanUtils.getPropertyNames(beanClass, null, excludedFields, null);
         } catch (BeanUtilsException e) {
             throw new BeanException("Error while obtaining bean property names.", beanClass, e);
@@ -58,7 +74,9 @@ public abstract class QueryHelper {
             Set<Map.Entry<String, Object>> property_values_entries = null;
 
             try {
-                property_values = BeanUtils.getPropertyValues(bean, includedFields, excludedFields, null);
+                property_values = bean instanceof Record record ?
+                    filterRecord(BeanUtils.getRecordValues(record), includedFields, excludedFields) :
+                    BeanUtils.getPropertyValues(bean, includedFields, excludedFields, null);
             } catch (BeanUtilsException e) {
                 throw new BeanException("Error while obtaining bean property values.", bean.getClass(), e);
             }
@@ -85,6 +103,9 @@ public abstract class QueryHelper {
     public static Map<String, Class> getBeanPropertyTypes(Class beanClass, String[] includedFields, String[] excludedFields)
     throws DbQueryException {
         try {
+            if (beanClass.isRecord()) {
+                return (Map) filterRecord(BeanUtils.getRecordTypes(beanClass), includedFields, excludedFields);
+            }
             return BeanUtils.getPropertyTypes(beanClass, includedFields, excludedFields, null);
         } catch (BeanUtilsException e) {
             throw new BeanException("Error while obtaining bean property types.", beanClass, e);

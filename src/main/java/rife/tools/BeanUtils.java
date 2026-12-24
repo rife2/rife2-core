@@ -36,10 +36,12 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.text.DateFormat;
 import java.text.DecimalFormat;
 import java.text.Format;
 import java.text.ParseException;
 import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static rife.tools.BeanUtils.Accessors.*;
@@ -281,6 +283,63 @@ public final class BeanUtils {
             return info;
         }
         return new EnhancedBeanInfo(info, enhanced);
+    }
+
+    private static final ConcurrentHashMap<Class<?>, Map<String, Class<?>>> RECORD_TYPES_CACHE = new ConcurrentHashMap<>();
+
+    /**
+     * Gets the types of the components of a record, in their order.
+     * <p>The type of an {@code Optional} component is the type of the value
+     * that it holds. The getters that a record has beside its components
+     * aren't part of this, those are what {@link #getBeanInfo} describes.
+     *
+     * @param recordClass the class of the record
+     * @return the types of the components by their names
+     * @see #getRecordValues
+     * @since 1.11.0
+     */
+    public static Map<String, Class<?>> getRecordTypes(Class<?> recordClass) {
+        if (null == recordClass) throw new IllegalArgumentException("recordClass can't be null.");
+        if (!recordClass.isRecord()) throw new IllegalArgumentException("recordClass should be the class of a record.");
+
+        return RECORD_TYPES_CACHE.computeIfAbsent(recordClass, k -> {
+            var types = new LinkedHashMap<String, Class<?>>();
+            for (var component : recordClass.getRecordComponents()) {
+                types.put(component.getName(), component.getType() == Optional.class ? optionalValueType(recordClass, component.getGenericType()) : component.getType());
+            }
+            return Collections.unmodifiableMap(types);
+        });
+    }
+
+    /**
+     * Gets the values of the components of a record, in their order.
+     * <p>The value of an {@code Optional} component is what it holds, or
+     * {@code null} when it's empty.
+     *
+     * @param record the record to get the values from
+     * @return the values of the components by their names
+     * @throws BeanUtilsException if an error occurs while reading a component
+     * @see #getRecordTypes
+     * @since 1.11.0
+     */
+    public static Map<String, Object> getRecordValues(Record record)
+    throws BeanUtilsException {
+        if (null == record) throw new IllegalArgumentException("record can't be null.");
+
+        var values = new LinkedHashMap<String, Object>();
+        for (var component : record.getClass().getRecordComponents()) {
+            var accessor = component.getAccessor();
+            // a record is often private to the class that uses it
+            accessor.trySetAccessible();
+            try {
+                values.put(component.getName(), readPropertyValue(accessor, record));
+            } catch (IllegalAccessException e) {
+                throw new BeanUtilsException("No permission to read the component '" + component.getName() + "' of the record.", record.getClass(), e);
+            } catch (InvocationTargetException e) {
+                throw new BeanUtilsException("Reading the component '" + component.getName() + "' of the record has thrown an exception.", record.getClass(), e.getTargetException());
+            }
+        }
+        return values;
     }
 
     private static final class OptionalPropertyDescriptor extends PropertyDescriptor {
@@ -1154,6 +1213,50 @@ public final class BeanUtils {
         return bean_properties;
     }
 
+    // the formats that dates and times are accepted in when a property has none:
+    // the ones of the configuration, and the ones that a browser sends the
+    // date, datetime-local and time fields of a form in
+    private static List<DateFormat> inputFormats(Class<?> type) {
+        var tools = RifeConfig.tools();
+        if (Time.class.isAssignableFrom(type) || LocalTime.class.isAssignableFrom(type)) {
+            return List.of(tools.getConcisePreciseTimeFormat(), tools.getDefaultInputTimeFormat(),
+                browserFormat("HH:mm"), browserFormat("HH:mm:ss"), browserFormat("HH:mm:ss.SSS"));
+        }
+        return List.of(tools.getConcisePreciseDateFormat(), tools.getDefaultInputDateFormat(),
+            browserFormat("yyyy-MM-dd'T'HH:mm:ss.SSS"), browserFormat("yyyy-MM-dd'T'HH:mm:ss"),
+            browserFormat("yyyy-MM-dd'T'HH:mm"), browserFormat("yyyy-MM-dd"));
+    }
+
+    // a browser always sends the same digits and calendar, whatever language is
+    // configured
+    private static DateFormat browserFormat(String pattern) {
+        var format = new SimpleDateFormat(pattern, Locale.ROOT);
+        format.setTimeZone(RifeConfig.tools().getDefaultTimeZone());
+        return format;
+    }
+
+    // null when the text could only be read in part, or as another date
+    private static Object parseWholeDate(Format custom, Class<?> type, String text)
+    throws ParseException {
+        ParseException failed = null;
+        var parsed = false;
+        for (var format : null == custom ? inputFormats(type) : List.of(custom)) {
+            try {
+                var date = format.parseObject(text);
+                if (text.equals(format.format(date))) {
+                    return date;
+                }
+                parsed = true;
+            } catch (ParseException e) {
+                failed = null == failed ? e : failed;
+            }
+        }
+        if (!parsed) {
+            throw failed;
+        }
+        return null;
+    }
+
     /**
      * Parses the textual representation of the date using a custom format, or by
      * relying on the standard date formats.
@@ -1541,35 +1644,8 @@ public final class BeanUtils {
                                 var parameter_values_typed = Array.newInstance(component_type, propertyValues.length);
                                 for (var i = 0; i < propertyValues.length; i++) {
                                     if (propertyValues[i] != null && !propertyValues[i].isEmpty()) {
-                                        Format used_format = null;
-
-                                        Object parameter_value_typed = null;
-                                        if (null == custom_format) {
-                                            try {
-                                                if (Time.class.isAssignableFrom(component_type) || LocalTime.class.isAssignableFrom(component_type)) {
-                                                    used_format = RifeConfig.tools().getConcisePreciseTimeFormat();
-                                                } else {
-                                                    used_format = RifeConfig.tools().getConcisePreciseDateFormat();
-                                                }
-                                                parameter_value_typed = used_format.parseObject(propertyValues[i]);
-                                            } catch (ParseException e) {
-                                                try {
-                                                    if (Time.class.isAssignableFrom(component_type) || LocalTime.class.isAssignableFrom(component_type)) {
-                                                        used_format = RifeConfig.tools().getDefaultInputTimeFormat();
-                                                    } else {
-                                                        used_format = RifeConfig.tools().getDefaultInputDateFormat();
-                                                    }
-                                                    parameter_value_typed = used_format.parseObject(propertyValues[i]);
-                                                } catch (ParseException e2) {
-                                                    throw e;
-                                                }
-                                            }
-                                        } else {
-                                            used_format = custom_format;
-                                            parameter_value_typed = used_format.parseObject(propertyValues[i]);
-                                        }
-
-                                        if (propertyValues[i].equals(used_format.format(parameter_value_typed))) {
+                                        var parameter_value_typed = parseWholeDate(custom_format, component_type, propertyValues[i]);
+                                        if (parameter_value_typed != null) {
                                             // the sql types are dates of
                                             // their own and have to be
                                             // decided first
@@ -1723,34 +1799,8 @@ public final class BeanUtils {
                             }
 
                             try {
-                                Format used_format = null;
-
-                                if (null == custom_format) {
-                                    try {
-                                        if (Time.class.isAssignableFrom(property_type) || LocalTime.class.isAssignableFrom(property_type)) {
-                                            used_format = RifeConfig.tools().getConcisePreciseTimeFormat();
-                                        } else {
-                                            used_format = RifeConfig.tools().getConcisePreciseDateFormat();
-                                        }
-                                        parameter_value_typed = used_format.parseObject(propertyValues[0]);
-                                    } catch (ParseException e) {
-                                        try {
-                                            if (Time.class.isAssignableFrom(property_type) || LocalTime.class.isAssignableFrom(property_type)) {
-                                                used_format = RifeConfig.tools().getDefaultInputTimeFormat();
-                                            } else {
-                                                used_format = RifeConfig.tools().getDefaultInputDateFormat();
-                                            }
-                                            parameter_value_typed = used_format.parseObject(propertyValues[0]);
-                                        } catch (ParseException e2) {
-                                            throw e;
-                                        }
-                                    }
-                                } else {
-                                    used_format = custom_format;
-                                    parameter_value_typed = used_format.parseObject(propertyValues[0]);
-                                }
-
-                                if (propertyValues[0].equals(used_format.format(parameter_value_typed))) {
+                                parameter_value_typed = parseWholeDate(custom_format, property_type, propertyValues[0]);
+                                if (parameter_value_typed != null) {
                                     // the sql types are dates of their own
                                     // and have to be decided first
                                     if (Timestamp.class.isAssignableFrom(property_type)) {
@@ -1771,8 +1821,6 @@ public final class BeanUtils {
                                         parameter_value_typed = Convert.toLocalTime(parameter_value_typed);
                                     }
                                 } else {
-                                    parameter_value_typed = null;
-
                                     if (validated != null) {
                                         validated.addValidationError(new ValidationError.INVALID(propertyName).erroneousValue(propertyValues[0]));
                                     }

@@ -7,14 +7,18 @@ package rife.database.migrations;
 import rife.config.RifeConfig;
 import rife.database.Datasource;
 import rife.database.DbQueryManager;
+import rife.database.exceptions.DatabaseException;
 import rife.database.migrations.exceptions.IrreversibleMigrationException;
 import rife.database.migrations.exceptions.MigrationException;
 import rife.database.queries.Query;
+import rife.resources.DatabaseResources;
 import rife.resources.ResourceFinder;
 import rife.resources.ResourceWriter;
 import rife.resources.exceptions.ResourceFinderErrorException;
 import rife.resources.exceptions.ResourceWriterErrorException;
 
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -102,6 +106,8 @@ public class DbMigrations {
      * Provides the state storage with the default resource name.
      * <p>The same instance is used to read and to write the version, while
      * the resource name is taken from {@code RifeConfig.migrations()}.
+     * <p>The table of a {@link DatabaseResources} is installed by
+     * {@link #migrate()} and {@link #baseline} when it isn't there yet.
      *
      * @param <T>       the type of the combined resource finder and writer
      * @param resources the resource store for the migration state
@@ -328,6 +334,7 @@ public class DbMigrations {
             throw new IllegalArgumentException("version has to be 0 or a registered migration version.");
         }
 
+        installState();
         writeVersion(version);
         return version;
     }
@@ -423,8 +430,14 @@ public class DbMigrations {
 
         String content;
         try {
-            content = stateFinder_.getContent(stateResource_);
-        } catch (ResourceFinderErrorException e) {
+            if (stateFinder_ instanceof DatabaseResources resources) {
+                // looked up by its name, a resource in a database is also
+                // absent when the database fails, which would be version 0
+                content = resources.isInstalled() ? resources.getContent(new URL("file", "", stateResource_)) : null;
+            } else {
+                content = stateFinder_.getContent(stateResource_);
+            }
+        } catch (ResourceFinderErrorException | DatabaseException | MalformedURLException e) {
             throw new MigrationException("Unable to read the migration state from resource '" + stateResource_ + "'.", e);
         }
         if (null == content || content.isBlank()) {
@@ -491,6 +504,7 @@ public class DbMigrations {
     public int migrate(int toVersion) {
         ensureState();
 
+        installState();
         var current = currentVersion();
         if (toVersion < current) {
             throw new IllegalArgumentException("can't migrate to version " + toVersion + " from the higher version " + current + ", use rollback instead.");
@@ -578,6 +592,21 @@ public class DbMigrations {
     private void ensureState() {
         if (null == stateFinder_ || null == stateWriter_) {
             throw new IllegalStateException("No migration state was configured, provide it with state() or use the From variants.");
+        }
+    }
+
+    // before any migration runs, since not every database can take one back
+    // when its version can't be stored
+    private void installState() {
+        if (stateWriter_ instanceof DatabaseResources resources && !resources.isInstalled()) {
+            try {
+                resources.install();
+            } catch (ResourceWriterErrorException e) {
+                // another application can have been first
+                if (!resources.isInstalled()) {
+                    throw new MigrationException("Unable to install the storage of the migration state.", e);
+                }
+            }
         }
     }
 

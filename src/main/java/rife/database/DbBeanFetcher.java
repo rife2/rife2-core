@@ -17,6 +17,7 @@ import java.beans.BeanInfo;
 import java.beans.PropertyDescriptor;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.RecordComponent;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -29,6 +30,10 @@ import java.util.*;
  * entire {@link ResultSet}, or as a single bean instance can be retrieved for
  * one row of a {@link ResultSet}. The default behavior is to not collect
  * instances.
+ * <p>The bean class can also be a record, whose components are filled from
+ * the columns with their names. A component without a column, or whose
+ * column is {@code null}, gets {@code null}, an empty {@code Optional}, or the
+ * default value of its type when it's a primitive one.
  *
  * @author JR Boyens (jboyens[remove] at uwyn dot com)
  * @author Geert Bevin (gbevin[remove] at uwyn dot com)
@@ -40,6 +45,9 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
     private BeanType lastBeanInstance_ = null;
     private final HashMap<String, PropertyDescriptor> beanProperties_ = new HashMap<>();
     private final HashMap<String, String> columnAliases_ = new HashMap<>();
+    private final HashMap<String, Integer> recordComponents_ = new HashMap<>();
+    private List<Class<?>> recordTypes_ = null;
+    private Constructor<BeanType> recordConstructor_ = null;
     private Set<String> optionalWrapProperties_ = null;
     private ArrayList<BeanType> collectedInstances_ = null;
 
@@ -83,7 +91,8 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
         } catch (BeanUtilsException e) {
             throw new BeanException("Couldn't introspect the bean with class '" + beanClass_.getName() + "'.", beanClass, e);
         }
-        var bean_properties = bean_info.getPropertyDescriptors();
+        // a record is filled through its components, whatever getters it has
+        var bean_properties = beanClass.isRecord() ? new PropertyDescriptor[0] : bean_info.getPropertyDescriptors();
         for (var bean_property : bean_properties) {
             var property_key = bean_property.getName().toLowerCase();
             beanProperties_.put(property_key, bean_property);
@@ -99,6 +108,20 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
                     optionalWrapProperties_ = new HashSet<>();
                 }
                 optionalWrapProperties_.add(property_key);
+            }
+        }
+
+        if (beanClass.isRecord()) {
+            var components = beanClass.getRecordComponents();
+            recordTypes_ = List.copyOf(BeanUtils.getRecordTypes(beanClass).values());
+            for (var i = 0; i < components.length; i++) {
+                recordComponents_.put(components[i].getName().toLowerCase(), i);
+            }
+            try {
+                recordConstructor_ = beanClass.getDeclaredConstructor(Arrays.stream(components).map(RecordComponent::getType).toArray(Class[]::new));
+                recordConstructor_.trySetAccessible();
+            } catch (NoSuchMethodException e) {
+                throw new BeanException("Couldn't find the constructor of the record with class '" + beanClass.getName() + "'.", beanClass, e);
             }
         }
 
@@ -145,8 +168,11 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
         if (null == resultSet) throw new IllegalArgumentException("resultSet can't be null.");
 
         BeanType instance = null;
+        var record_values = null == recordConstructor_ ? null : recordValues();
         try {
-            instance = beanClass_.getDeclaredConstructor().newInstance();
+            if (null == record_values) {
+                instance = beanClass_.getDeclaredConstructor().newInstance();
+            }
         } catch (InvocationTargetException | InstantiationException e) {
             var e2 = new SQLException("Can't instantiate a bean with class '" + beanClass_.getName() + "' : " + e.getMessage());
             e2.initCause(e);
@@ -177,12 +203,22 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
             // translate explicitly mapped column names to their properties
             column_name = columnAliases_.getOrDefault(column_name, column_name);
             column_label = columnAliases_.getOrDefault(column_label, column_label);
-            if (beanProperties_.containsKey(column_name) && !processed_columns.contains(column_name)) {
+            if (hasProperty(column_name) && !processed_columns.contains(column_name)) {
                 processed_columns.add(column_name);
-                populateBeanProperty(instance, column_name, meta, resultSet, i);
-            } else if (beanProperties_.containsKey(column_label) && !processed_columns.contains(column_label)) {
+                populateBeanProperty(instance, record_values, column_name, meta, resultSet, i);
+            } else if (hasProperty(column_label) && !processed_columns.contains(column_label)) {
                 processed_columns.add(column_label);
-                populateBeanProperty(instance, column_label, meta, resultSet, i);
+                populateBeanProperty(instance, record_values, column_label, meta, resultSet, i);
+            }
+        }
+
+        if (record_values != null) {
+            try {
+                instance = recordConstructor_.newInstance(record_values);
+            } catch (InvocationTargetException e) {
+                throw new SQLException("The constructor of the record with class '" + beanClass_.getName() + "' has thrown an exception : " + e.getTargetException().getMessage(), e);
+            } catch (ReflectiveOperationException | IllegalArgumentException e) {
+                throw new SQLException("Can't instantiate a record with class '" + beanClass_.getName() + "' : " + e.getMessage(), e);
             }
         }
 
@@ -196,16 +232,34 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
 
     }
 
-    private void populateBeanProperty(BeanType instance, String propertyName, ResultSetMetaData meta, ResultSet resultSet, int columnIndex)
+    private boolean hasProperty(String name) {
+        return beanProperties_.containsKey(name) || recordComponents_.containsKey(name);
+    }
+
+    // what the components have that no column provides a value for
+    private Object[] recordValues() {
+        var types = recordConstructor_.getParameterTypes();
+        var values = new Object[types.length];
+        for (var i = 0; i < types.length; i++) {
+            values[i] = types[i] == Optional.class ? Optional.empty() : types[i].isPrimitive() ? Convert.getDefaultValue(types[i]) : null;
+        }
+        return values;
+    }
+
+    private void populateBeanProperty(BeanType instance, Object[] recordValues, String propertyName, ResultSetMetaData meta, ResultSet resultSet, int columnIndex)
     throws SQLException {
         var property = beanProperties_.get(propertyName);
-        var write_method = property.getWriteMethod();
-        if (write_method != null) {
+        var component = recordComponents_.get(propertyName);
+        var write_method = null == component ? property.getWriteMethod() : null;
+        var property_name = null == component ? property.getName() : propertyName;
+        var property_type = null == component ? property.getPropertyType() : recordTypes_.get(component);
+        if (write_method != null || component != null) {
+            var method_name = null == write_method ? propertyName : write_method.getName();
             try {
                 var column_type = meta.getColumnType(columnIndex);
                 Object typed_object;
                 try {
-                    typed_object = datasource_.getSqlConversion().getTypedObject(resultSet, columnIndex, column_type, property.getPropertyType());
+                    typed_object = datasource_.getSqlConversion().getTypedObject(resultSet, columnIndex, column_type, property_type);
                 } catch (DatabaseException e) {
                     var e2 = new SQLException("Data conversion error while obtaining the typed object.");
                     e2.initCause(e);
@@ -215,11 +269,11 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
                 // the sql conversion couldn't create a typed value, while a
                 // null byte[] is already final and Derby can't read its
                 // column a second time
-                if (null == typed_object && property.getPropertyType() != byte[].class) {
+                if (null == typed_object && property_type != byte[].class) {
                     // check if the object returned by the result set is of the same type hierarchy as the property type
                     var column_value = resultSet.getObject(columnIndex);
                     if (column_value != null &&
-                        property.getPropertyType().isAssignableFrom(column_value.getClass())) {
+                        property_type.isAssignableFrom(column_value.getClass())) {
                         typed_object = column_value;
                     }
                     // otherwise try to call the property type's constructor with a string argument
@@ -228,7 +282,7 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
                         if (column_string_value != null) {
                             Constructor<?> constructor;
                             try {
-                                constructor = property.getPropertyType().getConstructor(String.class);
+                                constructor = property_type.getConstructor(String.class);
                             } catch (NoSuchMethodException ignored) {
                                 // couldn't find a string argument constructor
                                 constructor = null;
@@ -238,15 +292,15 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
                                 try {
                                     typed_object = constructor.newInstance((Object[]) new String[]{column_string_value});
                                 } catch (SecurityException e) {
-                                    throw new SQLException("No permission to obtain the String constructor of the property with name '" + property.getName() + "' and class '" + property.getPropertyType().getName() + "' of the bean with class '" + beanClass_.getName() + "'.", e);
+                                    throw new SQLException("No permission to obtain the String constructor of the property with name '" + property_name + "' and class '" + property_type.getName() + "' of the bean with class '" + beanClass_.getName() + "'.", e);
                                 } catch (InstantiationException e) {
-                                    throw new SQLException("Can't instantiate a new instance of the property with name '" + property.getName() + "' and class '" + property.getPropertyType().getName() + "' of the bean with class '" + beanClass_.getName() + "'.", e);
+                                    throw new SQLException("Can't instantiate a new instance of the property with name '" + property_name + "' and class '" + property_type.getName() + "' of the bean with class '" + beanClass_.getName() + "'.", e);
                                 }
                             } else {
                                 try {
-                                    typed_object = Convert.toType(column_string_value, property.getPropertyType());
+                                    typed_object = Convert.toType(column_string_value, property_type);
                                 } catch (ConversionException e) {
-                                    throw new SQLException("Unable to convert '" + column_string_value + "' nor could find a String constructor for the property with name '" + property.getName() + "' and class '" + property.getPropertyType().getName() + "' of the bean with class '" + beanClass_.getName() + "'.", e);
+                                    throw new SQLException("Unable to convert '" + column_string_value + "' nor could find a String constructor for the property with name '" + property_name + "' and class '" + property_type.getName() + "' of the bean with class '" + beanClass_.getName() + "'.", e);
                                 }
                             }
                         }
@@ -255,7 +309,9 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
 
                 // if the typed object isn't null, set the value
                 if (typed_object != null) {
-                    if (optionalWrapProperties_ != null &&
+                    if (component != null) {
+                        recordValues[component] = recordConstructor_.getParameterTypes()[component] == Optional.class ? Optional.of(typed_object) : typed_object;
+                    } else if (optionalWrapProperties_ != null &&
                         optionalWrapProperties_.contains(propertyName)) {
                         write_method.invoke(instance, Optional.ofNullable(typed_object));
                     } else {
@@ -263,13 +319,13 @@ public class DbBeanFetcher<BeanType> extends DbRowProcessor {
                     }
                 }
             } catch (IllegalAccessException e) {
-                throw new SQLException("No permission to invoke the '" + write_method.getName() + "' method on the bean with class '" + beanClass_.getName() + "'.", e);
+                throw new SQLException("No permission to invoke the '" + method_name + "' method on the bean with class '" + beanClass_.getName() + "'.", e);
             } catch (IllegalArgumentException e) {
-                throw new SQLException("Invalid arguments while invoking the '" + write_method.getName() + "' method on the bean with class '" + beanClass_.getName() + "'.", e);
+                throw new SQLException("Invalid arguments while invoking the '" + method_name + "' method on the bean with class '" + beanClass_.getName() + "'.", e);
             } catch (InvocationTargetException e) {
-                throw new SQLException("The '" + write_method.getName() + "' method of the bean with class '" + beanClass_.getName() + "' has thrown an exception", e);
+                throw new SQLException("The '" + method_name + "' method of the bean with class '" + beanClass_.getName() + "' has thrown an exception", e);
             } catch (SQLException e) {
-                throw new SQLException("SQLException while invoking the '" + write_method.getName() + "' method of the bean with class '" + beanClass_.getName() + "'", e);
+                throw new SQLException("SQLException while invoking the '" + method_name + "' method of the bean with class '" + beanClass_.getName() + "'", e);
             }
         }
     }

@@ -78,6 +78,10 @@ public class generic extends DatabaseResources {
         return _install(createTable_);
     }
 
+    public boolean isInstalled() {
+        return _isInstalled(hasResource_, createTable_.getTable());
+    }
+
     public boolean remove()
     throws ResourceWriterErrorException {
         return _remove(dropTable_);

@@ -10,12 +10,14 @@ import org.junit.jupiter.params.provider.ArgumentsSource;
 import rife.config.RifeConfig;
 import rife.database.Datasource;
 import rife.database.DbQueryManager;
+import rife.database.PreparedStatementHandler;
 import rife.database.TestDatasources;
 import rife.database.exceptions.DatabaseException;
 import rife.database.migrations.exceptions.IrreversibleMigrationException;
 import rife.database.migrations.exceptions.MigrationException;
 import rife.database.queries.CreateTable;
 import rife.database.queries.DropTable;
+import rife.database.queries.ReadQuery;
 import rife.database.queries.Select;
 import rife.resources.MemoryResources;
 
@@ -1082,6 +1084,101 @@ public class TestDbMigrations {
             throw new RuntimeException(e);
         } finally {
             cleanup(datasource);
+        }
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testStateInDatabaseIsInstalled(Datasource datasource)
+    throws Exception {
+        var table = RifeConfig.resources().getTableResources();
+        RifeConfig.resources().setTableResources("migrate_state");
+        try {
+            var resources = new rife.resources.databasedrivers.generic(datasource);
+            var migrations = createMigrations(datasource).state(resources);
+            try {
+                assertFalse(resources.isInstalled());
+                // only reading the version leaves the database alone
+                assertEquals(0, migrations.currentVersion());
+                assertEquals(List.of(1, 2), migrations.pending());
+                assertFalse(resources.isInstalled());
+
+                assertEquals(2, migrations.migrate());
+                assertTrue(resources.isInstalled());
+                assertEquals(2, migrations.currentVersion());
+                assertEquals(2, migrations.migrate());
+
+                resources.remove();
+                assertFalse(resources.isInstalled());
+                assertEquals(1, migrations.baseline(1));
+                assertEquals(1, migrations.currentVersion());
+            } finally {
+                cleanup(datasource);
+                if (resources.isInstalled()) {
+                    resources.remove();
+                }
+            }
+        } finally {
+            RifeConfig.resources().setTableResources(table);
+        }
+    }
+
+    @Test
+    void testStateInDatabaseOfAnotherSchema()
+    throws Exception {
+        var datasource = TestDatasources.H2;
+        var manager = new DbQueryManager(datasource);
+        var table = RifeConfig.resources().getTableResources();
+        try {
+            manager.executeUpdate("CREATE SCHEMA migrate_other");
+            manager.executeUpdate("CREATE TABLE migrate_state (id INT)");
+            RifeConfig.resources().setTableResources("migrate_other.migrate_state");
+            var resources = new rife.resources.databasedrivers.generic(datasource);
+            assertFalse(resources.isInstalled());
+            assertEquals(2, createMigrations(datasource).state(resources).migrate());
+            assertTrue(resources.isInstalled());
+        } finally {
+            RifeConfig.resources().setTableResources(table);
+            cleanup(datasource);
+            manager.executeUpdate("DROP TABLE IF EXISTS migrate_state");
+            manager.executeUpdate("DROP SCHEMA IF EXISTS migrate_other CASCADE");
+        }
+    }
+
+    @Test
+    void testUnreadableStateInDatabaseIsntVersionZero()
+    throws Exception {
+        var datasource = TestDatasources.H2;
+        var table = RifeConfig.resources().getTableResources();
+        RifeConfig.resources().setTableResources("migrate_state");
+        try {
+            var failing = new boolean[1];
+            var resources = new rife.resources.databasedrivers.generic(datasource) {
+                public boolean executeHasResultRows(ReadQuery query, PreparedStatementHandler handler) {
+                    if (failing[0]) throw new DatabaseException("The database is unavailable.");
+                    return super.executeHasResultRows(query, handler);
+                }
+            };
+            var ran = new int[1];
+            var migrations = new DbMigrations(datasource).state(resources).add(1, new DbMigration() {
+                public void up() {
+                    add(manager -> ran[0]++);
+                }
+            });
+            try {
+                assertEquals(1, migrations.migrate());
+                failing[0] = true;
+                assertThrows(MigrationException.class, migrations::currentVersion);
+                assertThrows(DatabaseException.class, migrations::migrate);
+                assertEquals(1, ran[0]);
+                failing[0] = false;
+                assertEquals(1, migrations.migrate());
+                assertEquals(1, ran[0]);
+            } finally {
+                resources.remove();
+            }
+        } finally {
+            RifeConfig.resources().setTableResources(table);
         }
     }
 }

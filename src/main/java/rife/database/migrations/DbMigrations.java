@@ -38,7 +38,7 @@ import java.util.List;
  * <p>The current version is stored as the content of a resource through
  * {@link ResourceFinder} and {@link ResourceWriter}. You can use
  * {@link rife.resources.DatabaseResources} to store it in the same
- * database, which has to be installed explicitly beforehand, or
+ * database, whose table is created when it's missing, or
  * {@link rife.resources.DirectoryResources} to store it as a plain file.
  * The resource name defaults to
  * {@link RifeConfig.MigrationsConfig#DEFAULT_STATE_RESOURCE} and can be

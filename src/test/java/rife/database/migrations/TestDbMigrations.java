@@ -5,6 +5,7 @@
 package rife.database.migrations;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ArgumentsSource;
 import rife.config.RifeConfig;
@@ -21,6 +22,8 @@ import rife.database.queries.ReadQuery;
 import rife.database.queries.Select;
 import rife.resources.MemoryResources;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1143,6 +1146,41 @@ public class TestDbMigrations {
             manager.executeUpdate("DROP TABLE IF EXISTS migrate_state");
             manager.executeUpdate("DROP SCHEMA IF EXISTS migrate_other CASCADE");
         }
+    }
+
+    @Test
+    void testStateInDatabaseThroughSynonym() {
+        var datasource = TestDatasources.H2;
+        var manager = new DbQueryManager(datasource);
+        var table = RifeConfig.resources().getTableResources();
+        try {
+            manager.executeUpdate("CREATE SCHEMA migrate_other");
+            RifeConfig.resources().setTableResources("migrate_other.migrate_stored");
+            assertEquals(2, createMigrations(datasource).state(new rife.resources.databasedrivers.generic(datasource)).migrate());
+
+            manager.executeUpdate("CREATE SYNONYM migrate_state FOR migrate_other.migrate_stored");
+            RifeConfig.resources().setTableResources("migrate_state");
+            var resources = new rife.resources.databasedrivers.generic(datasource);
+            assertTrue(resources.isInstalled());
+            assertEquals(2, createMigrations(datasource).state(resources).currentVersion());
+        } finally {
+            RifeConfig.resources().setTableResources(table);
+            cleanup(datasource);
+            manager.executeUpdate("DROP SYNONYM IF EXISTS migrate_state");
+            manager.executeUpdate("DROP SCHEMA IF EXISTS migrate_other CASCADE");
+        }
+    }
+
+    @Test
+    void testNewDatabaseHasNoTraceFile(@TempDir Path directory) {
+        var datasource = new Datasource("org.h2.Driver", "jdbc:h2:" + directory.resolve("new").toAbsolutePath(), "sa", "", 1);
+        try {
+            assertEquals(2, createMigrations(datasource).state(new rife.resources.databasedrivers.generic(datasource)).migrate());
+        } finally {
+            datasource.close();
+        }
+        assertTrue(Files.exists(directory.resolve("new.mv.db")));
+        assertFalse(Files.exists(directory.resolve("new.trace.db")));
     }
 
     @Test

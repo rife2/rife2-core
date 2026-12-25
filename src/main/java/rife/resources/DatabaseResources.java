@@ -21,6 +21,8 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Locale;
 import java.util.logging.Logger;
 
 /**
@@ -84,6 +86,11 @@ public abstract class DatabaseResources extends DbQueryManager implements Resour
 
     protected boolean _isInstalled(Select hasResource, String table)
     throws DatabaseException {
+        // H2 writes a failed query to a file beside a new database
+        if (!isNameUsed(table)) {
+            return false;
+        }
+
         try {
             executeHasResultRows(hasResource, s -> s.setString(COLUMN_NAME, ""));
             return true;
@@ -94,6 +101,30 @@ public abstract class DatabaseResources extends DbQueryManager implements Resour
             }
             return false;
         }
+    }
+
+    // in any schema and of any type, since the query can also reach the table
+    // through a search path or a synonym
+    private boolean isNameUsed(String table) {
+        var name = StringUtils.stripColumnQuotes(table.substring(table.lastIndexOf('.') + 1));
+        return reserveConnection(new DbConnectionUser<Boolean, Object>() {
+            public Boolean useConnection(DbConnection connection) {
+                try {
+                    var metadata = connection.getMetaData();
+                    for (var stored : List.of(name, name.toUpperCase(Locale.ROOT), name.toLowerCase(Locale.ROOT))) {
+                        try (var tables = metadata.getTables(null, null, stored, null)) {
+                            if (tables.next()) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                } catch (SQLException e) {
+                    // the query finds out
+                    return true;
+                }
+            }
+        });
     }
 
     private boolean hasTable(String table) {

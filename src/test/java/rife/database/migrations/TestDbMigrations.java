@@ -1150,7 +1150,13 @@ public class TestDbMigrations {
 
     @Test
     void testStateInDatabaseThroughSynonym() {
-        var datasource = TestDatasources.H2;
+        // HSQLDB doesn't list a synonym in its metadata
+        for (var datasource : List.of(TestDatasources.H2, TestDatasources.HSQLDB)) {
+            checkStateThroughSynonym(datasource);
+        }
+    }
+
+    private void checkStateThroughSynonym(Datasource datasource) {
         var manager = new DbQueryManager(datasource);
         var table = RifeConfig.resources().getTableResources();
         try {
@@ -1163,11 +1169,17 @@ public class TestDbMigrations {
             var resources = new rife.resources.databasedrivers.generic(datasource);
             assertTrue(resources.isInstalled());
             assertEquals(2, createMigrations(datasource).state(resources).currentVersion());
+
+            RifeConfig.resources().setTableResources("\"MIGRATE_STATE\"");
+            assertTrue(new rife.resources.databasedrivers.generic(datasource).isInstalled());
         } finally {
             RifeConfig.resources().setTableResources(table);
             cleanup(datasource);
-            manager.executeUpdate("DROP SYNONYM IF EXISTS migrate_state");
-            manager.executeUpdate("DROP SCHEMA IF EXISTS migrate_other CASCADE");
+            try {
+                manager.executeUpdate("DROP SYNONYM migrate_state");
+            } finally {
+                manager.executeUpdate("DROP SCHEMA IF EXISTS migrate_other CASCADE");
+            }
         }
     }
 

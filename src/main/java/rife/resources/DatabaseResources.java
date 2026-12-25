@@ -21,8 +21,6 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.List;
-import java.util.Locale;
 import java.util.logging.Logger;
 
 /**
@@ -86,8 +84,9 @@ public abstract class DatabaseResources extends DbQueryManager implements Resour
 
     protected boolean _isInstalled(Select hasResource, String table)
     throws DatabaseException {
-        // H2 writes a failed query to a file beside a new database
-        if (!isNameUsed(table)) {
+        // H2 writes a failed query to a file beside a new database, the others
+        // don't, and not all of them list a synonym
+        if (Datasource.DRIVER_NAME_H2.equals(getDatasource().getAliasedDriver()) && !isNameUsed(table)) {
             return false;
         }
 
@@ -106,16 +105,18 @@ public abstract class DatabaseResources extends DbQueryManager implements Resour
     // in any schema and of any type, since the query can also reach the table
     // through a search path or a synonym
     private boolean isNameUsed(String table) {
-        var name = StringUtils.stripColumnQuotes(table.substring(table.lastIndexOf('.') + 1));
+        // the query finds out about a quoted name
+        if (!table.matches("[\\w.]+")) {
+            return true;
+        }
+
+        var name = table.substring(table.lastIndexOf('.') + 1);
         return reserveConnection(new DbConnectionUser<Boolean, Object>() {
             public Boolean useConnection(DbConnection connection) {
-                try {
-                    var metadata = connection.getMetaData();
-                    for (var stored : List.of(name, name.toUpperCase(Locale.ROOT), name.toLowerCase(Locale.ROOT))) {
-                        try (var tables = metadata.getTables(null, null, stored, null)) {
-                            if (tables.next()) {
-                                return true;
-                            }
+                try (var tables = connection.getMetaData().getTables(null, null, null, null)) {
+                    while (tables.next()) {
+                        if (name.equalsIgnoreCase(tables.getString("TABLE_NAME"))) {
+                            return true;
                         }
                     }
                     return false;

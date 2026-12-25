@@ -20,10 +20,12 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.logging.Logger;
+import java.util.stream.IntStream;
 
 /**
  * This is a convenience class to make it easy to control the queries that
@@ -97,6 +99,8 @@ import java.util.logging.Logger;
  * @since 1.0
  */
 public class DbQueryManager implements Cloneable {
+    private static final int BATCH_SIZE = 1000;
+
     private final Datasource datasource_;
 
     /**
@@ -296,7 +300,11 @@ public class DbQueryManager implements Cloneable {
      * Safely executes an update statement once for each item, as a batch.
      * <p>That's a lot faster than executing the statement by itself for each
      * of them. The batch is executed in a transaction, the one that's already
-     * active if there is one, and the statement is closed afterwards.
+     * active if there is one, and the statement is closed afterwards. A large
+     * number of items is sent to the database in parts, so they don't all have
+     * to be in memory when the {@code Iterable} creates them one by one.
+     * <p>Any error rolls the whole transaction back, also when it comes from
+     * the items or from setting the parameters.
      * <h4>Example</h4>
      * <pre>var manager = new DbQueryManager(datasource);
      * var insert = new Insert(datasource)
@@ -330,17 +338,38 @@ public class DbQueryManager implements Cloneable {
         }
 
         return inTransaction(() -> {
+            DbConnection connection = null;
             try (var lent = lendConnection()) {
-                var statement = getPreparedStatement(query, null, lent.connection());
+                connection = lent.connection();
+                var statement = getPreparedStatement(query, null, connection);
                 try {
+                    // drivers keep everything that's in a batch in memory
+                    var counts = IntStream.builder();
+                    var batched = 0;
                     while (iterator.hasNext()) {
                         parameters.accept(statement, iterator.next());
                         statement.addBatch();
+                        if (++batched == BATCH_SIZE || !iterator.hasNext()) {
+                            Arrays.stream(statement.executeBatch()).forEach(counts);
+                            batched = 0;
+                        }
                     }
-                    return statement.executeBatch();
+                    return counts.build().toArray();
                 } finally {
                     defensiveClose(statement);
                 }
+            } catch (Throwable e) {
+                // a transaction around this one could still store the parts
+                // that were sent, and a connection without a pool only stays
+                // open when it's handed back before the rollback
+                if (connection != null && connection.isTransactionValidForThread()) {
+                    try {
+                        connection.rollback();
+                    } catch (DatabaseException e2) {
+                        e.addSuppressed(e2);
+                    }
+                }
+                throw e;
             }
         });
     }

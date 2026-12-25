@@ -8,12 +8,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ArgumentsSource;
 import rife.database.exceptions.DatabaseException;
+import rife.database.exceptions.RollbackException;
 import rife.database.queries.*;
 import rife.tools.BeanUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.function.BiConsumer;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -130,6 +133,75 @@ public class TestDbRecords {
             var number = new int[]{2};
             manager.executeBatch(names, List.of("Leuven", "Aalst"), (statement, name) -> statement.setInt("id", ++number[0]).setString("name", name));
             assertEquals(List.of("Ghent", "Bruges", "Leuven", "Aalst"), cities(manager, datasource).stream().map(City::name).toList());
+        });
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(TestDatasources.class)
+    void testLargeBatch(Datasource datasource) {
+        withCities(datasource, manager -> {
+            var insert = new Insert(datasource).into("record_city").fieldParameter("id").fieldParameter("name");
+            BiConsumer<DbPreparedStatement, Integer> parameters = (statement, id) -> statement.setInt("id", id).setString("name", "city");
+            var count = new Select(datasource).from("record_city").field("count(*)");
+
+            for (var size : List.of(1000, 1001)) {
+                assertEquals(size, manager.executeBatch(insert, IntStream.range(0, size).boxed().toList(), parameters).length);
+                assertEquals(size, manager.executeGetFirstInt(count));
+                manager.executeUpdate(new Delete(datasource).from("record_city"));
+            }
+
+            // the last one fails after the others were sent
+            var twice = IntStream.rangeClosed(0, 1000).map(id -> id % 1000).boxed().toList();
+            assertThrows(DatabaseException.class, () -> manager.executeBatch(insert, twice, parameters));
+            assertEquals(0, manager.executeGetFirstInt(count));
+
+            // the code around it can catch an error that isn't from the
+            // database
+            manager.inTransaction(() -> {
+                assertThrows(IllegalStateException.class, () -> manager.executeBatch(insert, IntStream.rangeClosed(0, 1000).boxed().toList(), (statement, id) -> {
+                    if (id == 1000) throw new IllegalStateException();
+                    parameters.accept(statement, id);
+                }));
+            });
+            assertEquals(0, manager.executeGetFirstInt(count));
+        });
+    }
+
+    @Test
+    void testLargeBatchIsSentInParts() {
+        var datasource = TestDatasources.H2;
+        withCities(datasource, manager -> {
+            var insert = new Insert(datasource).into("record_city").fieldParameter("id").fieldParameter("name");
+            var count = new Select(datasource).from("record_city").field("count(*)");
+            var stored = new TreeSet<Integer>();
+            manager.executeBatch(insert, IntStream.range(0, 2001).boxed().toList(), (statement, id) -> {
+                if (id % 1000 == 999 || id % 1000 == 0) {
+                    stored.add(manager.executeGetFirstInt(count));
+                }
+                statement.setInt("id", id).setString("name", "city");
+            });
+            assertEquals(Set.of(0, 1000, 2000), stored);
+        });
+    }
+
+    @Test
+    void testFailedBatchWithoutPool() {
+        var pooled = TestDatasources.H2;
+        var datasource = new Datasource(pooled.getDriver(), pooled.getUrl(), pooled.getUser(), pooled.getPassword(), 0);
+        withCities(datasource, manager -> {
+            var insert = new Insert(datasource).into("record_city").fieldParameter("id").fieldParameter("name");
+            var ids = IntStream.rangeClosed(0, 1000).boxed().toList();
+            for (var error : List.of(new IllegalStateException(), new RollbackException())) {
+                BiConsumer<DbPreparedStatement, Integer> failing = (statement, id) -> {
+                    if (id == 1000) throw error;
+                    statement.setInt("id", id).setString("name", "city");
+                };
+                manager.inTransaction(() -> {
+                    assertSame(error, assertThrows(RuntimeException.class, () -> manager.executeBatch(insert, ids, failing)));
+                });
+                assertEquals(0, error.getSuppressed().length);
+                assertEquals(0, manager.executeGetFirstInt(new Select(datasource).from("record_city").field("count(*)")));
+            }
         });
     }
 

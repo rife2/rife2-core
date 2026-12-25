@@ -31,18 +31,18 @@ public class AbstractRife2Build extends Project {
 
         repositories = List.of(MAVEN_CENTRAL, RIFE2_RELEASES);
         scope(test)
-            .include(dependency("org.slf4j", "slf4j-simple", version(2,0,18)))
+            .include(dependency("org.slf4j", "slf4j-simple", version(2,0,20)))
             .include(dependency("org.junit.jupiter", "junit-jupiter", version(6,1,3)))
             .include(dependency("org.junit.platform", "junit-platform-console-standalone", version(6,1,3)))
-            .include(dependency("com.h2database", "h2", version(2,4,240)))
-            .include(dependency("net.sourceforge.htmlunit", "htmlunit", version(2,70,0)))
-            .include(dependency("org.postgresql", "postgresql", version(42,7,13)))
-            .include(dependency("com.mysql", "mysql-connector-j", version(26,7,0)))
-            .include(dependency("org.mariadb.jdbc", "mariadb-java-client", version(3,5,10)))
+            .include(dependency("com.h2database", "h2", version(2,6,260)))
+            .include(dependency("org.htmlunit", "htmlunit", version(5,10,0)))
+            .include(dependency("org.postgresql", "postgresql", version(42,7,15)))
+            .include(dependency("com.mysql", "mysql-connector-j", version(26,10,0)))
+            .include(dependency("org.mariadb.jdbc", "mariadb-java-client", version(4,0,0)))
             .include(dependency("org.hsqldb", "hsqldb", version(2,7,4)))
             .include(dependency("org.apache.derby", "derby", version("10.16.1.1")))
             .include(dependency("org.apache.derby", "derbytools", version("10.16.1.1")))
-            .include(dependency("com.oracle.database.jdbc", "ojdbc11", version("23.26.3.0.0")));
+            .include(dependency("com.oracle.database.jdbc", "ojdbc11", version("23.26.4.0.0")));
 
         cleanOperation()
             .directories(
